@@ -1,18 +1,19 @@
-/* Nhom CE340.R11 – ghep chuoi ky tu va go dau tieng Viet kieu Telex.
+/* Text assembly and Vietnamese Telex input.
  *
- * Tu dang go duoc luu duoi dang day phim tho (vd "CHAOF"); moi lan hien thi thi
- * dung lai tu dau theo quy tac Telex (vd "CHÀO"). Nho vay XOA chi can bo phim cuoi.
+ * The word being typed is stored as raw keys (e.g. "CHAOF") and re-rendered from scratch with
+ * the Telex rules every time it is displayed (e.g. "CHÀO"), so DELETE only has to drop the last key.
  *   AA EE OO -> Â Ê Ô     AW OW UW -> Ă Ơ Ư (UOW -> ƯƠ)     DD -> Đ
- *   S F R X 5 -> sac huyen hoi nga nang (so 5 thay J vi J la ky hieu dong)
- *   Bam lai cung dau -> bo dau va giu chu cai (vd "ASS" -> "AS").
- * Dat dau theo kieu cu: nguyen am co mu/moc > 3 nguyen am: giua >
- * 2 nguyen am: co phu am cuoi thi am thu hai, khong thi am thu nhat (HÒA, MÙA, TOÁN).
+ *   S F R X 5 -> acute, grave, hook, tilde, dot-below (the digit 5 replaces J, which is a motion sign)
+ *   Pressing the same tone key again removes the tone and keeps the letter (e.g. "ASS" -> "AS").
+ * Tone placement follows the traditional style: a vowel with a circumflex/breve/horn first;
+ * otherwise, with 3 vowels the middle one; with 2 vowels the second one if a final consonant
+ * follows, else the first one (HÒA, MÙA, TOÁN).
  */
 #include "app_text.h"
 #include <string.h>
 
-#define MAX_TEXT 384      // byte UTF-8 cua chuoi da chot
-#define MAX_KEYS 24       // so phim toi da cua 1 tu
+#define MAX_TEXT 384      // bytes of committed UTF-8 text
+#define MAX_KEYS 24       // max keys per word
 
 enum { MOD_NONE = 0, MOD_CIRC, MOD_BREVE, MOD_HORN, MOD_STROKE };
 
@@ -23,7 +24,7 @@ static char s_keys[MAX_KEYS + 1];
 static int s_nkeys = 0;
 static text_mode_t s_mode = TEXT_MODE_VI;
 
-/* hang: A Ă Â E Ê I O Ô Ơ U Ư Y ; cot: khong dau, sac, huyen, hoi, nga, nang */
+/* rows: A Ă Â E Ê I O Ô Ơ U Ư Y; columns: no tone, acute, grave, hook, tilde, dot-below */
 static const char *const VOWEL[12][6] = {
   {"A", "Á", "À", "Ả", "Ã", "Ạ"}, {"Ă", "Ắ", "Ằ", "Ẳ", "Ẵ", "Ặ"}, {"Â", "Ấ", "Ầ", "Ẩ", "Ẫ", "Ậ"},
   {"E", "É", "È", "Ẻ", "Ẽ", "Ẹ"}, {"Ê", "Ế", "Ề", "Ể", "Ễ", "Ệ"}, {"I", "Í", "Ì", "Ỉ", "Ĩ", "Ị"},
@@ -50,7 +51,7 @@ static int vowel_row(unit_t u) {
   return -1;
 }
 
-/* Vi tri cac nguyen am cua tu (bo U sau Q va I sau G khi theo sau la nguyen am) */
+/* Vowel positions in the word (skips U after Q, and I after G when a vowel follows) */
 static int vowel_idx(const unit_t *u, int n, int *idx) {
   int m = 0;
   for (int i = 0; i < n; i++) {
@@ -64,7 +65,7 @@ static int vowel_idx(const unit_t *u, int n, int *idx) {
 
 static int has_vowel(const unit_t *u, int n) { int idx[MAX_KEYS]; return vowel_idx(u, n, idx) > 0; }
 
-/* Dung tu Telex tu day phim; tra ve so unit, tone dat vao *tone */
+/* Builds a Telex word from the raw keys; returns the unit count and stores the tone in *tone */
 static int build(const char *keys, int nk, unit_t *u, int *tone) {
   int n = 0;
   *tone = 0;
@@ -72,7 +73,7 @@ static int build(const char *keys, int nk, unit_t *u, int *tone) {
     char k = keys[i];
     int t = tone_of(k);
     if (t && has_vowel(u, n)) {
-      if (t == *tone) {                     // bam lai cung dau: bo dau, giu chu
+      if (t == *tone) {                     // same tone key again: drop the tone, keep the letter
         *tone = 0;
         if (k != '5' && n < MAX_KEYS) { u[n].base = k; u[n].mod = MOD_NONE; n++; }
       } else {
@@ -80,7 +81,7 @@ static int build(const char *keys, int nk, unit_t *u, int *tone) {
       }
       continue;
     }
-    if (k == '5') continue;                  // 5 chi co nghia la dau nang
+    if (k == '5') continue;                  // 5 only means dot-below
     if (k == 'W') {
       int idx[MAX_KEYS], m = vowel_idx(u, n, idx), done = 0;
       for (int j = m - 1; j > 0 && !done; j--)            // UO -> ƯƠ
@@ -90,11 +91,11 @@ static int build(const char *keys, int nk, unit_t *u, int *tone) {
         }
       for (int j = m - 1; j >= 0 && !done; j--) {
         unit_t *v = &u[idx[j]];
-        if (v->mod != MOD_NONE) { done = 2; break; }       // da co mu/moc: bo qua W thua
+        if (v->mod != MOD_NONE) { done = 2; break; }       // already has a circumflex/horn: ignore the extra W
         if (v->base == 'A') { v->mod = MOD_BREVE; done = 1; }
         else if (v->base == 'O' || v->base == 'U') { v->mod = MOD_HORN; done = 1; }
       }
-      if (!done && n < MAX_KEYS) { u[n].base = 'U'; u[n].mod = MOD_HORN; n++; }   // W dung rieng -> Ư
+      if (!done && n < MAX_KEYS) { u[n].base = 'U'; u[n].mod = MOD_HORN; n++; }   // standalone W -> Ư
       continue;
     }
     if ((k == 'A' || k == 'E' || k == 'O') && n > 0 && u[n - 1].base == k && u[n - 1].mod == MOD_NONE) {
@@ -117,7 +118,7 @@ static int tone_pos(const unit_t *u, int n) {
   if (pos >= 0) return pos;
   if (m == 1) return idx[0];
   if (m >= 3) return idx[1];
-  return (idx[1] + 1 < n) ? idx[1] : idx[0];   // co phu am cuoi -> am thu hai
+  return (idx[1] + 1 < n) ? idx[1] : idx[0];   // final consonant present -> second vowel
 }
 
 static void append(char *out, size_t n, const char *s) {
@@ -128,7 +129,7 @@ static void append(char *out, size_t n, const char *s) {
 
 static void render_word(char *out, size_t n) {
   out[0] = 0;
-  if (s_mode != TEXT_MODE_VI) {               // Anh, So: giu nguyen phim
+  if (s_mode != TEXT_MODE_VI) {               // English and number modes: keep the keys as typed
     for (int i = 0; i < s_nkeys; i++) { char c[2] = {s_keys[i], 0}; append(out, n, c); }
     return;
   }
@@ -147,7 +148,7 @@ static void commit_word(void) {
   char w[MAX_KEYS * 4 + 1];
   render_word(w, sizeof(w));
   size_t need = strlen(w);
-  while (strlen(s_text) + need + 2 > MAX_TEXT) {   // day: bo tu dau chuoi
+  while (strlen(s_text) + need + 2 > MAX_TEXT) {   // buffer full: drop the oldest word
     char *sp = strchr(s_text, ' ');
     if (!sp) { s_text[0] = 0; break; }
     memmove(s_text, sp + 1, strlen(sp + 1) + 1);
@@ -194,7 +195,7 @@ void text_delete(void) {
   if (s_nkeys) { s_keys[--s_nkeys] = 0; return; }
   size_t l = strlen(s_text);
   if (!l) return;
-  l--;                                               // lui ve dau ky tu UTF-8 cuoi
+  l--;                                               // step back to the start of the last UTF-8 character
   while (l > 0 && ((unsigned char)s_text[l] & 0xC0) == 0x80) l--;
   s_text[l] = 0;
 }

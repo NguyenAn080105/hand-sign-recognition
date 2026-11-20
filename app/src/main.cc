@@ -13,29 +13,40 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include "main_functions.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#include "esp_main.h"
+#include "app_core.h"
 #include "esp_cli.h"
 
-void tf_main(void) {
-  setup();
-  esp_cli_start();
-#if CLI_ONLY_INFERENCE
-  esp_cli_register_inference_command();
-  vTaskDelay(portMAX_DELAY);
-#else
-  while (true) {
-    loop();
+static const char *TAG = "main";
+
+static void app_task(void *arg) {
+  esp_err_t err = app_init();
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "application init finished with errors: %s", esp_err_to_name(err));
+  } else {
+    ESP_LOGI(TAG, "application init complete");
   }
-#endif
+
+  err = esp_cli_start();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "serial console unavailable: %s", esp_err_to_name(err));
+  }
+
+  while (true) {
+    app_loop();
+  }
 }
 
-extern "C" void app_main() {
-  xTaskCreate((TaskFunction_t)&tf_main, "tf_main", 8 * 1024, NULL, 8, NULL);  // nhom: 8 KB vi them ghep chuoi va web
+extern "C" void app_main(void) {
+  ESP_LOGI(TAG, "hand sign recognition firmware starting (ESP-IDF %s)", esp_get_idf_version());
+  // 8 KB stack for text assembly and web state updates
+  if (xTaskCreate(app_task, "app_task", 8 * 1024, NULL, 8, NULL) != pdPASS) {
+    ESP_LOGE(TAG, "failed to create the application task, out of memory");
+    return;
+  }
   vTaskDelete(NULL);
 }

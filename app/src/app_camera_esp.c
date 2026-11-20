@@ -15,7 +15,7 @@ limitations under the License.
 
 #include "app_camera_esp.h"
 #include "esp_err.h"
-#include "esp_video_if.h"
+#include "esp_check.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
 /* explicit include: no longer provided transitively by esp32-camera 2.1.x */
@@ -25,40 +25,32 @@ limitations under the License.
 #include "bsp/esp-bsp.h"
 #endif
 
-/* unused on targets where neither camera nor esp_video path compiles in */
-static const char *TAG __attribute__((unused)) = "app_camera";
+static const char *TAG = "camera";
 
-int app_camera_init() {
-#if (CONFIG_TFLITE_USE_BSP_P4_EV_FUNC)
-  esp_err_t ret;
-
-  ret = esp_video_if_init();
-  if (ret != ESP_OK) return -1;
-
-  return 0;
-
-#elif ESP_CAMERA_SUPPORTED
+esp_err_t app_camera_init(void) {
+#if ESP_CAMERA_SUPPORTED
 #if CONFIG_CAMERA_MODULE_ESP_EYE || CONFIG_CAMERA_MODULE_ESP32_CAM_BOARD
   /* IO13, IO14 is designed for JTAG by default,
    * to use it as generalized input,
    * firstly declare it as pullup input */
-  gpio_config_t conf;
-  conf.mode = GPIO_MODE_INPUT;
-  conf.pull_up_en = GPIO_PULLUP_ENABLE;
-  conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  conf.intr_type = GPIO_INTR_DISABLE;
-  conf.pin_bit_mask = 1LL << 13;
-  gpio_config(&conf);
-  conf.pin_bit_mask = 1LL << 14;
-  gpio_config(&conf);
+  gpio_config_t conf = {
+      .mode = GPIO_MODE_INPUT,
+      .pull_up_en = GPIO_PULLUP_ENABLE,
+      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+      .intr_type = GPIO_INTR_DISABLE,
+  };
+  conf.pin_bit_mask = 1ULL << 13;
+  ESP_RETURN_ON_ERROR(gpio_config(&conf), TAG, "gpio_config failed for GPIO13");
+  conf.pin_bit_mask = 1ULL << 14;
+  ESP_RETURN_ON_ERROR(gpio_config(&conf), TAG, "gpio_config failed for GPIO14");
 #endif // CONFIG_CAMERA_MODULE_ESP_EYE || CONFIG_CAMERA_MODULE_ESP32_CAM_BOARD
 
 #if (CONFIG_TFLITE_USE_BSP)
-  bsp_i2c_init();
+  ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "bsp_i2c_init failed");
   camera_config_t config = BSP_CAMERA_DEFAULT_CONFIG;
 
 #else // CONFIG_TFLITE_USE_BSP
-  camera_config_t config;
+  camera_config_t config = {0};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = CAMERA_PIN_D0;
@@ -73,8 +65,8 @@ int app_camera_init() {
   config.pin_pclk = CAMERA_PIN_PCLK;
   config.pin_vsync = CAMERA_PIN_VSYNC;
   config.pin_href = CAMERA_PIN_HREF;
-  config.pin_sscb_sda = CAMERA_PIN_SIOD;
-  config.pin_sscb_scl = CAMERA_PIN_SIOC;
+  config.pin_sccb_sda = CAMERA_PIN_SIOD;
+  config.pin_sccb_scl = CAMERA_PIN_SIOC;
   config.pin_pwdn = CAMERA_PIN_PWDN;
   config.pin_reset = CAMERA_PIN_RESET;
   config.xclk_freq_hz = XCLK_FREQ_HZ;
@@ -83,31 +75,54 @@ int app_camera_init() {
   config.fb_location = CAMERA_FB_IN_PSRAM;
 #endif // CONFIG_TFLITE_USE_BSP
 
-  // Pixel format and frame size are specific configurations options for this application.
-  // Frame size must be 96x96 pixels to match the trained model.
-  // Pixel format defaults to grayscale to match the trained model.
-  // With display support enabled, the pixel format is RGB565 to match the display. The frame is converted to grayscale before it is passed to the trained model.
+  // Grayscale QVGA frames; image_provider crops and downsamples them to the model input size.
   config.pixel_format = CAMERA_PIXEL_FORMAT;
   config.frame_size = CAMERA_FRAME_SIZE;
 
-  // camera init
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "Camera init failed with error 0x%x", err);
-    return -1;
+    ESP_LOGE(TAG, "esp_camera_init failed: %s (check camera wiring and power)", esp_err_to_name(err));
+    return err;
   }
+
   sensor_t *s = esp_camera_sensor_get();
-  s->set_vflip(s, 1); //flip it back
-  //initial sensors are flipped vertically and colors are a bit saturated
-  if (s->id.PID == OV3660_PID)
-  {
-      s->set_brightness(s, 1);  //up the blightness just a bit
-      s->set_saturation(s, -2); //lower the saturation
+  if (s == NULL) {
+    ESP_LOGE(TAG, "sensor handle unavailable after init");
+    esp_camera_deinit();
+    return ESP_FAIL;
   }
-  return 0;
+  if (s->set_vflip(s, 1) != 0) {  // the sensor delivers vertically flipped frames
+    ESP_LOGW(TAG, "set_vflip failed, frames may be upside down");
+  }
+  if (s->id.PID == OV3660_PID) {
+    if (s->set_brightness(s, 1) != 0) {
+      ESP_LOGW(TAG, "set_brightness failed");
+    }
+    if (s->set_saturation(s, -2) != 0) {  // OV3660 colors are a bit oversaturated
+      ESP_LOGW(TAG, "set_saturation failed");
+    }
+  }
+
+  ESP_LOGI(TAG, "camera initialized: sensor_pid=0x%04x, QVGA grayscale, xclk=%d Hz",
+           (unsigned)s->id.PID, XCLK_FREQ_HZ);
+  return ESP_OK;
 
 #else
-  ESP_LOGE(TAG, "Camera is not supported for this device!");
-  return -1;
+  ESP_LOGE(TAG, "camera is not supported on this target");
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t app_camera_deinit(void) {
+#if ESP_CAMERA_SUPPORTED
+  esp_err_t err = esp_camera_deinit();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "esp_camera_deinit failed: %s", esp_err_to_name(err));
+    return err;
+  }
+  ESP_LOGI(TAG, "camera deinitialized");
+  return ESP_OK;
+#else
+  return ESP_ERR_NOT_SUPPORTED;
 #endif
 }

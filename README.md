@@ -1,84 +1,85 @@
-# Person detection example
+# Hand Sign Recognition (ESP32-S3)
 
-This example shows how you can use Tensorflow Lite to run a 250 kilobyte neural
-network to recognize people in images captured by a camera.  It is designed to
-run on systems with small amounts of memory such as microcontrollers and DSPs.
-This uses the experimental int8 quantized version of the person detection model.
+Real-time hand sign recognition on an ESP32-S3 using TensorFlow Lite Micro.
+A MobileNetV1 0.25 model (int8, 96x96 grayscale input, 38 classes) classifies each camera
+frame. Recognized signs are assembled into text, with beeps as feedback and a web page that
+shows the result.
 
-## Deploy to ESP32
+## Features
 
-The following instructions will help you build and deploy this sample
-to [ESP32](https://www.espressif.com/en/products/hardware/esp32/overview)
-devices using the [ESP IDF](https://github.com/espressif/esp-idf).
+- **Classes:** letters A-Y (no J, Z), digits 0-9, and the control signs `XAC_NHAN` (confirm word),
+  `XOA` (delete), `KHOANG_TRANG` (space) and `NONE`.
+- **Three input modes**, switched with the BOOT button: English letters, Vietnamese (Telex), digits.
+  The ambiguous pairs V/2, W/6, O/0 and F/9 are resolved by the current mode.
+- **Debouncing:** a sign is accepted once the same label is held with confidence >= 60% for >= 1 s.
+- **Vietnamese Telex input** (`app_text.c`): tones with S F R X and digit 5, plus AA/EE/OO, AW/OW/UW, DD.
+- **Speaker feedback:** beeps through a MAX98357A I2S amplifier.
+- **Web page:** the board joins a WiFi hotspot and serves a page on port 80 with the live text and
+  buttons for space, delete, confirm, clear and mode.
 
-The sample has been tested on ESP-IDF version `release/v4.2` and `release/v4.4` with the following devices:
-- [ESP32-DevKitC](http://esp-idf.readthedocs.io/en/latest/get-started/get-started-devkitc.html)
-- [ESP32-S3-DevKitC](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/hw-reference/esp32s3/user-guide-devkitc-1.html)
-- [ESP-EYE](https://github.com/espressif/esp-who/blob/master/docs/en/get-started/ESP-EYE_Getting_Started_Guide.md)
-- [ESP32-S3-EYE](https://github.com/espressif/esp-bsp/tree/master/bsp/esp32_s3_eye)
-- [ESP32-S3-Korvo-2](https://github.com/espressif/esp-bsp/tree/master/bsp/esp32_s3_korvo_2)
-- [ESP32-S2-Kaluga](https://github.com/espressif/esp-bsp/tree/master/bsp/esp32_s2_kaluga_kit) (limited performance on ESP32-S2: ~1-2 FPS)
+## Project layout
 
-### Install the ESP IDF
+```
+app/
+  CMakeLists.txt, Kconfig.projbuild, idf_component.yml
+  src/   main.cc (entry point), app_core.cc (inference + logic), image_provider.c (camera -> 96x96),
+         app_camera_esp.c, app_io.c (speaker, button, WiFi, web), app_text.c (Telex), esp_cli.c
+  inc/   headers, model_data.h (the exported TFLite model, labels and quantization parameters)
+CMakeLists.txt, partitions.csv, sdkconfig.defaults, sdkconfig.defaults.esp32s3
+```
 
-Follow the instructions of the
-[ESP-IDF get started guide](https://docs.espressif.com/projects/esp-idf/en/latest/get-started/index.html)
-to setup the toolchain and the ESP-IDF itself.
+## Hardware
 
-The next steps assume that the
-[IDF environment variables are set](https://docs.espressif.com/projects/esp-idf/en/latest/get-started/index.html#step-4-set-up-the-environment-variables) :
+- ESP32-S3 with 8 MB flash and octal PSRAM; camera pinout is selected in menuconfig
+  (`Application Configuration -> Camera Configuration`, default ESP-S3-EYE).
+- MAX98357A amplifier: BCLK = GPIO42, LRC = GPIO2, DIN = GPIO41 (see `app/inc/app_io.h`).
+- BOOT button (GPIO0) switches the input mode.
 
- * The `IDF_PATH` environment variable is set
- * `idf.py` and Xtensa-esp32 tools (e.g. `xtensa-esp32-elf-gcc`) are in `$PATH`
+## Configuration
 
-### Dependencies
+Edit `app/inc/app_io.h`:
 
-This example requires an external component [esp32-camera](https://components.espressif.com/components/espressif/esp32-camera) and optionally on selected Board Support Package. All these components are distributed via [IDF Component Manager](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/tools/idf-component-manager.html).
+- `APP_WIFI_SSID`, `APP_WIFI_PASS`: the 2.4 GHz hotspot the board connects to.
+- `APP_I2S_*`, `APP_BUTTON_GPIO`: speaker and button pins.
 
-### Building the example
+## Build and flash
 
-Set the chip target (For esp32s3 target, IDF version `release/v4.4` is needed):
+Requires ESP-IDF v5.3. Components (esp-tflite-micro, esp32-camera) are fetched by the IDF
+Component Manager.
 
 ```
 idf.py set-target esp32s3
-```
-
-Then build with `idf.py`
-```
 idf.py build
+idf.py -p <PORT> flash monitor
 ```
 
-### Load and run the example
+Use `Ctrl+]` to exit the monitor.
 
-To flash and monitor (replace `/dev/ttyUSB0` with the device serial port):
-```
-idf.py --port /dev/ttyUSB0 flash monitor
-```
+## Logging
 
-Use `Ctrl+]` to exit.
+All firmware messages use the ESP-IDF logging API with one tag per module (`main`, `app_core`,
+`camera`, `image_provider`, `app_io`, `esp_cli`), so the level can be filtered per module.
+Every initialization step reports its result: success is logged at `I`, recoverable problems at
+`W` and failures at `E` with the `esp_err_t` name.
 
-### Using Display
+At startup the log shows the model, buffers, camera, speaker, WiFi and web server status. At run
+time it prints one `frame:` line per inference (top-2 labels with confidence, capture and inference
+time), an event line for every accepted sign or command, and a supervision report every 15 s
+(WiFi link, RSSI, IP and free heap). WiFi disconnects and camera capture failures are logged and
+retried automatically; after 30 consecutive capture failures the camera is reinitialized.
 
-If your development board has a display, input from the camera can be shown on it.
-This feature is enabled by specific [Board Support Package](https://github.com/espressif/esp-bsp).
+## Serial console
 
-Select your development board BSP in menuconfig: `Application Configuration -> Select BSP`.
+The firmware also starts an ESP-IDF console with the diagnostic commands `mem-dump`,
+`task-dump` and `cpu-dump`.
 
-### Using CLI for inferencing
+## Model
 
-Not all dev boards come with camera and you may wish to do inferencing on static images.
-There are 10 [images](static_images/sample_images/README.md) embedded into the application.
+`app/inc/model_data.h` is exported from the training notebook (MobileNetV1 0.25, 96x96, int8).
+To use a new model, replace this file; the class count, labels and input quantization are read
+from it.
 
-  * To switch to CLI mode just define the following line in [esp_main.h](app/inc/esp_main.h):
+## License
 
-  ```
-  #define CLI_ONLY_INFERENCE 1
-  ```
-
-  * To run an inferencing you need to type following on `idf.py monitor` window:
-
-```
-detect_image <image_number>
-```
-where `<image_number>` is in [0, 9]. 
-The output is person and no_person score printed on the log screen.
+Apache-2.0, see [LICENSE](LICENSE). The code is adapted from the
+[esp-tflite-micro](https://github.com/espressif/esp-tflite-micro) `person_detection` example.

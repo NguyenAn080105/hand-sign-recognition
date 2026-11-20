@@ -18,12 +18,6 @@ choice BSP_SUPPORT
     config TFLITE_USE_BSP_KORVO_2
         bool "ESP32-S3-KORVO-2"
         select TFLITE_USE_BSP
-    config TFLITE_USE_BSP_KALUGA
-        bool "ESP32-S2-KALUGA-KIT"
-        select TFLITE_USE_BSP
-    config TFLITE_USE_BSP_P4_EV_FUNC
-        bool "ESP32-P4-EV-FUNC"
-        select TFLITE_USE_BSP
     config TFLITE_USE_BSP_NONE
         bool "None"
 endchoice

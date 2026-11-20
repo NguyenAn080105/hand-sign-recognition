@@ -1,21 +1,21 @@
-/* Nhom CE340.R11 – vao/ra cua san pham (ESP-IDF v5.3).
- *  - Loa MAX98357A qua I2S: tieng bip chay trong task rieng, khong lam cham suy luan.
- *  - Nut BOOT (GPIO0): doi che do.
- *  - WiFi STA vao hotspot laptop; trang web o cong 80 hien chuoi dang ghep,
- *    tu cap nhat moi 300 ms qua /state; cac nut tren web gui lenh qua /cmd.
+/* Product I/O (ESP-IDF v5.3).
+ *  - MAX98357A speaker over I2S: beeps are played from a dedicated task so they never slow inference.
+ *  - BOOT button (GPIO0): switch mode.
+ *  - WiFi station joining a hotspot; a web page on port 80 shows the text being typed,
+ *    refreshes every 300 ms through /state, and sends its button commands through /cmd.
  */
 #include "app_io.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "esp_check.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -26,60 +26,104 @@
 
 static const char *TAG = "app_io";
 
-/* ================= Loa ================= */
-#define AUDIO_RATE 16000
-#define BEEP_AMP   4000          // bien do (toi da 32767), de thap cho do ton dien
+_Static_assert(sizeof(APP_WIFI_SSID) <= sizeof(((wifi_sta_config_t *)0)->ssid) + 1, "APP_WIFI_SSID is too long");
+_Static_assert(sizeof(APP_WIFI_PASS) <= sizeof(((wifi_sta_config_t *)0)->password) + 1, "APP_WIFI_PASS is too long");
+
+/* ================= Speaker ================= */
+#define AUDIO_RATE           16000
+#define AUDIO_CHUNK          256
+#define BEEP_AMP             4000    // amplitude (max 32767), kept low to limit distortion
+#define I2S_WRITE_TIMEOUT_MS 1000
+#define SND_QUEUE_LEN        8
 
 typedef struct { uint8_t snd; uint8_t arg; } snd_msg_t;
 static i2s_chan_handle_t s_tx = NULL;
 static QueueHandle_t s_snd_q = NULL;
 
-static void tone(uint16_t freq, uint16_t ms) {
-  int16_t buf[256];
-  const uint32_t total = (uint32_t)AUDIO_RATE * ms / 1000;
-  const uint32_t half = AUDIO_RATE / (2 * freq);
-  uint32_t n = 0;
-  size_t wr;
-  while (n < total) {
-    size_t k = 0;
-    for (; k < 256 && n < total; k++, n++) buf[k] = ((n / half) & 1) ? BEEP_AMP : -BEEP_AMP;
-    i2s_channel_write(s_tx, buf, k * sizeof(int16_t), &wr, portMAX_DELAY);
-  }
+#define TRY(expr)                    \
+  do {                               \
+    esp_err_t err_ = (expr);         \
+    if (err_ != ESP_OK) return err_; \
+  } while (0)
+
+static esp_err_t i2s_write_samples(const int16_t *buf, size_t samples) {
+  size_t written = 0;
+  return i2s_channel_write(s_tx, buf, samples * sizeof(int16_t), &written, pdMS_TO_TICKS(I2S_WRITE_TIMEOUT_MS));
 }
 
-static void pause_ms(uint16_t ms) {
-  int16_t buf[256] = {0};
-  uint32_t total = (uint32_t)AUDIO_RATE * ms / 1000, n = 0;
-  size_t wr;
+static esp_err_t tone(uint16_t freq, uint16_t ms) {
+  const uint32_t half = (freq > 0) ? AUDIO_RATE / (2u * freq) : 0;
+  if (half == 0) return ESP_ERR_INVALID_ARG;
+  int16_t buf[AUDIO_CHUNK];
+  const uint32_t total = (uint32_t)AUDIO_RATE * ms / 1000;
+  uint32_t n = 0;
   while (n < total) {
-    size_t k = (total - n) < 256 ? (total - n) : 256;
-    i2s_channel_write(s_tx, buf, k * sizeof(int16_t), &wr, portMAX_DELAY);
+    size_t k = 0;
+    for (; k < AUDIO_CHUNK && n < total; k++, n++) buf[k] = ((n / half) & 1) ? BEEP_AMP : -BEEP_AMP;
+    TRY(i2s_write_samples(buf, k));
+  }
+  return ESP_OK;
+}
+
+static esp_err_t pause_ms(uint16_t ms) {
+  int16_t buf[AUDIO_CHUNK] = {0};
+  const uint32_t total = (uint32_t)AUDIO_RATE * ms / 1000;
+  uint32_t n = 0;
+  while (n < total) {
+    size_t k = (total - n) < AUDIO_CHUNK ? (total - n) : AUDIO_CHUNK;
+    TRY(i2s_write_samples(buf, k));
     n += k;
   }
+  return ESP_OK;
+}
+
+static esp_err_t play_sound(const snd_msg_t *m) {
+  switch (m->snd) {
+    case SND_START:
+      TRY(tone(1500, 100));
+      TRY(pause_ms(60));
+      TRY(tone(2000, 100));
+      break;
+    case SND_KEY:
+      TRY(tone(2000, 70));
+      break;
+    case SND_SPACE:
+      TRY(tone(1200, 70));
+      break;
+    case SND_DELETE:
+      TRY(tone(600, 150));
+      break;
+    case SND_CONFIRM:
+      TRY(tone(1500, 90));
+      TRY(pause_ms(40));
+      TRY(tone(2500, 120));
+      break;
+    case SND_MODE:
+      for (int i = 0; i < m->arg; i++) {
+        TRY(tone(1000, 90));
+        TRY(pause_ms(90));
+      }
+      break;
+    default:
+      return ESP_ERR_INVALID_ARG;
+  }
+  return pause_ms(60);  // trailing silence so the tone does not ring
 }
 
 static void audio_task(void *arg) {
   snd_msg_t m;
   while (true) {
     if (xQueueReceive(s_snd_q, &m, portMAX_DELAY) != pdTRUE) continue;
-    switch (m.snd) {
-      case SND_START:   tone(1500, 100); pause_ms(60); tone(2000, 100); break;
-      case SND_KEY:     tone(2000, 70); break;
-      case SND_SPACE:   tone(1200, 70); break;
-      case SND_DELETE:  tone(600, 150); break;
-      case SND_CONFIRM: tone(1500, 90); pause_ms(40); tone(2500, 120); break;
-      case SND_MODE:
-        for (int i = 0; i < m.arg; i++) { tone(1000, 90); pause_ms(90); }
-        break;
+    esp_err_t err = play_sound(&m);
+    if (err != ESP_OK) {
+      ESP_LOGW(TAG, "playback failed: sound=%u err=%s", (unsigned)m.snd, esp_err_to_name(err));
     }
-    pause_ms(60);   // day im lang de het tieng re
   }
 }
 
-static void audio_init(void) {
+static esp_err_t audio_init(void) {
+  esp_err_t err;
   i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
-  chan_cfg.auto_clear = true;   // het du lieu thi tu phat im lang
-  if (i2s_new_channel(&chan_cfg, &s_tx, NULL) != ESP_OK) { s_tx = NULL; return; }
   i2s_std_config_t std_cfg = {
       .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_RATE),
       .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
@@ -92,47 +136,87 @@ static void audio_init(void) {
           .invert_flags = {.mclk_inv = false, .bclk_inv = false, .ws_inv = false},
       },
   };
-  if (i2s_channel_init_std_mode(s_tx, &std_cfg) != ESP_OK || i2s_channel_enable(s_tx) != ESP_OK) {
-    i2s_del_channel(s_tx);
+
+  chan_cfg.auto_clear = true;  // play silence when no data is queued
+  err = i2s_new_channel(&chan_cfg, &s_tx, NULL);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "i2s_new_channel failed: %s", esp_err_to_name(err));
     s_tx = NULL;
-    return;
+    return err;
   }
-  s_snd_q = xQueueCreate(8, sizeof(snd_msg_t));
-  xTaskCreate(audio_task, "audio", 3072, NULL, 5, NULL);
+  err = i2s_channel_init_std_mode(s_tx, &std_cfg);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "i2s_channel_init_std_mode failed: %s", esp_err_to_name(err));
+    goto fail_delete;
+  }
+  err = i2s_channel_enable(s_tx);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "i2s_channel_enable failed: %s", esp_err_to_name(err));
+    goto fail_delete;
+  }
+  s_snd_q = xQueueCreate(SND_QUEUE_LEN, sizeof(snd_msg_t));
+  if (s_snd_q == NULL) {
+    ESP_LOGE(TAG, "failed to create sound queue");
+    err = ESP_ERR_NO_MEM;
+    goto fail_disable;
+  }
+  if (xTaskCreate(audio_task, "audio", 3072, NULL, 5, NULL) != pdPASS) {
+    ESP_LOGE(TAG, "failed to create audio task");
+    vQueueDelete(s_snd_q);
+    s_snd_q = NULL;
+    err = ESP_ERR_NO_MEM;
+    goto fail_disable;
+  }
+
+  ESP_LOGI(TAG, "speaker initialized: I2S mono %d Hz, BCLK=%d WS=%d DOUT=%d",
+           AUDIO_RATE, APP_I2S_BCLK, APP_I2S_WS, APP_I2S_DOUT);
+  return ESP_OK;
+
+fail_disable:
+  i2s_channel_disable(s_tx);
+fail_delete:
+  i2s_del_channel(s_tx);
+  s_tx = NULL;
+  return err;
 }
 
 void app_io_sound(io_sound_t s, int arg) {
-  if (!s_snd_q) return;
+  if (s_snd_q == NULL) return;  // speaker not available
   snd_msg_t m = {(uint8_t)s, (uint8_t)arg};
-  xQueueSend(s_snd_q, &m, 0);   // hang doi day thi bo, khong chan vong lap
+  if (xQueueSend(s_snd_q, &m, 0) != pdTRUE) {  // never block the main loop
+    ESP_LOGW(TAG, "sound queue full, dropping sound=%d", (int)s);
+  }
 }
 
 void app_io_say(const char *label) {
-  (void)label;   // TODO giai doan sau: phat doan am thanh luu trong flash cho tung ky tu
+  (void)label;  // TODO: play a clip stored in flash for each sign
 }
 
-/* ================= Nut BOOT ================= */
+/* ================= BOOT button ================= */
 static int s_btn_prev = 1;
 
-static void button_init(void) {
-  gpio_config_t c = {
+static esp_err_t button_init(void) {
+  const gpio_config_t cfg = {
       .pin_bit_mask = 1ULL << APP_BUTTON_GPIO,
       .mode = GPIO_MODE_INPUT,
       .pull_up_en = GPIO_PULLUP_ENABLE,
       .pull_down_en = GPIO_PULLDOWN_DISABLE,
       .intr_type = GPIO_INTR_DISABLE,
   };
-  gpio_config(&c);
+  ESP_RETURN_ON_ERROR(gpio_config(&cfg), TAG, "gpio_config failed for button GPIO%d", APP_BUTTON_GPIO);
+  s_btn_prev = gpio_get_level(APP_BUTTON_GPIO);
+  ESP_LOGI(TAG, "button initialized: GPIO%d, active low", APP_BUTTON_GPIO);
+  return ESP_OK;
 }
 
-int app_io_button_pressed(void) {
+bool app_io_button_pressed(void) {
   int now = gpio_get_level(APP_BUTTON_GPIO);
-  int pressed = (s_btn_prev == 1 && now == 0);   // vong lap ~110 ms nen khong can chong rung them
+  bool pressed = (s_btn_prev == 1 && now == 0);  // the main loop runs every ~110 ms, so no extra debouncing is needed
   s_btn_prev = now;
   return pressed;
 }
 
-/* ================= Trang thai cho web ================= */
+/* ================= State shared with the web page ================= */
 static SemaphoreHandle_t s_mtx = NULL;
 static QueueHandle_t s_cmd_q = NULL;
 static char s_ip[20] = "";
@@ -153,7 +237,7 @@ static void copy_str(char *dst, size_t n, const char *src) {
 
 void app_io_publish(const char *text, const char *word, const char *mode,
                     const char *last, int last_pct, unsigned accepted) {
-  if (!s_mtx || xSemaphoreTake(s_mtx, 0) != pdTRUE) return;   // web dang doc thi bo qua lan nay
+  if (!s_mtx || xSemaphoreTake(s_mtx, 0) != pdTRUE) return;  // the web handler is reading, skip this update
   copy_str(s_st.text, sizeof(s_st.text), text);
   copy_str(s_st.word, sizeof(s_st.word), word);
   copy_str(s_st.mode, sizeof(s_st.mode), mode);
@@ -218,8 +302,10 @@ static void json_str(char *out, size_t n, const char *s) {
 }
 
 static esp_err_t index_handler(httpd_req_t *req) {
-  httpd_resp_set_type(req, "text/html; charset=utf-8");
-  return httpd_resp_send(req, PAGE, HTTPD_RESP_USE_STRLEN);
+  esp_err_t err = httpd_resp_set_type(req, "text/html; charset=utf-8");
+  if (err == ESP_OK) err = httpd_resp_send(req, PAGE, HTTPD_RESP_USE_STRLEN);
+  if (err != ESP_OK) ESP_LOGW(TAG, "GET / failed: %s", esp_err_to_name(err));
+  return err;
 }
 
 static esp_err_t state_handler(httpd_req_t *req) {
@@ -227,7 +313,11 @@ static esp_err_t state_handler(httpd_req_t *req) {
   char mode[24], last[16];
   int pct;
   unsigned n;
-  xSemaphoreTake(s_mtx, portMAX_DELAY);
+
+  if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) != pdTRUE) {
+    ESP_LOGW(TAG, "GET /state: state mutex timeout");
+    return httpd_resp_send_500(req);
+  }
   json_str(text, sizeof(text), s_st.text);
   json_str(word, sizeof(word), s_st.word);
   copy_str(mode, sizeof(mode), s_st.mode);
@@ -235,11 +325,19 @@ static esp_err_t state_handler(httpd_req_t *req) {
   pct = s_st.pct;
   n = s_st.accepted;
   xSemaphoreGive(s_mtx);
-  snprintf(buf, sizeof(buf), "{\"text\":%s,\"word\":%s,\"mode\":\"%s\",\"last\":\"%s\",\"pct\":%d,\"n\":%u}",
-           text, word, mode, last, pct, n);
-  httpd_resp_set_type(req, "application/json; charset=utf-8");
-  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-  return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+
+  int len = snprintf(buf, sizeof(buf), "{\"text\":%s,\"word\":%s,\"mode\":\"%s\",\"last\":\"%s\",\"pct\":%d,\"n\":%u}",
+                     text, word, mode, last, pct, n);
+  if (len < 0 || (size_t)len >= sizeof(buf)) {
+    ESP_LOGW(TAG, "GET /state: JSON truncated (len=%d, buffer=%u)", len, (unsigned)sizeof(buf));
+    return httpd_resp_send_500(req);
+  }
+
+  esp_err_t err = httpd_resp_set_type(req, "application/json; charset=utf-8");
+  if (err == ESP_OK) err = httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  if (err == ESP_OK) err = httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+  if (err != ESP_OK) ESP_LOGW(TAG, "GET /state failed: %s", esp_err_to_name(err));
+  return err;
 }
 
 static esp_err_t cmd_handler(httpd_req_t *req) {
@@ -253,68 +351,171 @@ static esp_err_t cmd_handler(httpd_req_t *req) {
     else if (!strcmp(v, "clear")) c = IO_CMD_CLEAR;
     else if (!strcmp(v, "mode")) c = IO_CMD_MODE;
   }
-  if (c == IO_CMD_NONE) { httpd_resp_send_404(req); return ESP_FAIL; }
-  xQueueSend(s_cmd_q, &c, 0);
-  return httpd_resp_send(req, NULL, 0);
+  if (c == IO_CMD_NONE) {
+    ESP_LOGW(TAG, "GET /cmd: invalid or missing command");
+    httpd_resp_send_404(req);
+    return ESP_FAIL;
+  }
+  if (xQueueSend(s_cmd_q, &c, 0) != pdTRUE) {
+    ESP_LOGW(TAG, "GET /cmd: command queue full, dropping command=%u", (unsigned)c);
+    return httpd_resp_send_500(req);
+  }
+  esp_err_t err = httpd_resp_send(req, NULL, 0);
+  if (err != ESP_OK) ESP_LOGW(TAG, "GET /cmd failed: %s", esp_err_to_name(err));
+  return err;
 }
 
-static void web_start(void) {
+static esp_err_t web_start(void) {
+  static const httpd_uri_t uris[] = {
+      {.uri = "/", .method = HTTP_GET, .handler = index_handler, .user_ctx = NULL},
+      {.uri = "/state", .method = HTTP_GET, .handler = state_handler, .user_ctx = NULL},
+      {.uri = "/cmd", .method = HTTP_GET, .handler = cmd_handler, .user_ctx = NULL},
+  };
   httpd_handle_t srv = NULL;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.lru_purge_enable = true;   // tu don socket cu khi tai lai trang nhieu lan
-  if (httpd_start(&srv, &cfg) != ESP_OK) { ESP_LOGE(TAG, "Khong bat duoc web server"); return; }
-  httpd_uri_t u1 = {.uri = "/", .method = HTTP_GET, .handler = index_handler, .user_ctx = NULL};
-  httpd_uri_t u2 = {.uri = "/state", .method = HTTP_GET, .handler = state_handler, .user_ctx = NULL};
-  httpd_uri_t u3 = {.uri = "/cmd", .method = HTTP_GET, .handler = cmd_handler, .user_ctx = NULL};
-  httpd_register_uri_handler(srv, &u1);
-  httpd_register_uri_handler(srv, &u2);
-  httpd_register_uri_handler(srv, &u3);
+  cfg.lru_purge_enable = true;  // purge old sockets when the page is reloaded often
+
+  ESP_RETURN_ON_ERROR(httpd_start(&srv, &cfg), TAG, "httpd_start failed");
+  for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+    esp_err_t err = httpd_register_uri_handler(srv, &uris[i]);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "failed to register handler %s: %s", uris[i].uri, esp_err_to_name(err));
+      httpd_stop(srv);
+      return err;
+    }
+  }
+  ESP_LOGI(TAG, "web server started: port=%d, endpoints=%u", cfg.server_port,
+           (unsigned)(sizeof(uris) / sizeof(uris[0])));
+  return ESP_OK;
 }
 
 /* ================= WiFi ================= */
+static volatile bool s_wifi_ready = false;      // WiFi driver started
+static volatile bool s_wifi_connected = false;  // station has an IP address
+static volatile uint32_t s_wifi_attempts = 0;   // failed attempts since the last successful connection
+
+static void wifi_connect_checked(void) {
+  esp_err_t err = esp_wifi_connect();
+  if (err != ESP_OK) ESP_LOGE(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+}
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-    esp_wifi_connect();
+    wifi_connect_checked();
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    const wifi_event_sta_disconnected_t *e = (const wifi_event_sta_disconnected_t *)data;
+    const bool was_connected = s_wifi_connected;
+    s_wifi_connected = false;
     s_ip[0] = 0;
-    esp_wifi_connect();   // mat hotspot thi tu ket noi lai; suy luan van chay binh thuong
+    s_wifi_attempts++;
+    if (was_connected) {
+      ESP_LOGW(TAG, "wifi link lost: ssid='%s' reason=%d, reconnecting", APP_WIFI_SSID, e->reason);
+    } else if (s_wifi_attempts == 1 || s_wifi_attempts % 10 == 0) {
+      ESP_LOGW(TAG, "wifi connect failed: ssid='%s' reason=%d attempts=%u",
+               APP_WIFI_SSID, e->reason, (unsigned)s_wifi_attempts);
+    }
+    wifi_connect_checked();  // keep trying; inference keeps running meanwhile
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-    ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
+    const ip_event_got_ip_t *e = (const ip_event_got_ip_t *)data;
     snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
-    printf(">>> WEB: mo http://%s tren dien thoai/laptop cung hotspot '%s'\n", s_ip, APP_WIFI_SSID);
+    s_wifi_connected = true;
+    s_wifi_attempts = 0;
+    ESP_LOGI(TAG, "wifi connected: ssid='%s' ip=%s, web UI at http://%s", APP_WIFI_SSID, s_ip, s_ip);
   }
 }
 
-static void wifi_init(void) {
-  esp_err_t r = nvs_flash_init();
-  if (r == ESP_ERR_NVS_NO_FREE_PAGES || r == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-    nvs_flash_erase();
-    r = nvs_flash_init();
+static esp_err_t wifi_init(void) {
+  esp_err_t err = nvs_flash_init();
+  if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ESP_LOGW(TAG, "NVS partition must be erased (%s)", esp_err_to_name(err));
+    ESP_RETURN_ON_ERROR(nvs_flash_erase(), TAG, "nvs_flash_erase failed");
+    err = nvs_flash_init();
   }
-  if (r != ESP_OK || esp_netif_init() != ESP_OK) { ESP_LOGE(TAG, "Khoi tao NVS/netif loi"); return; }
-  r = esp_event_loop_create_default();
-  if (r != ESP_OK && r != ESP_ERR_INVALID_STATE) { ESP_LOGE(TAG, "Khoi tao event loop loi"); return; }
-  esp_netif_create_default_wifi_sta();
-  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-  if (esp_wifi_init(&cfg) != ESP_OK) { ESP_LOGE(TAG, "Khoi tao WiFi loi"); return; }
-  esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
-  esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+  ESP_RETURN_ON_ERROR(err, TAG, "nvs_flash_init failed");
+  ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "esp_netif_init failed");
+  err = esp_event_loop_create_default();
+  if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {  // INVALID_STATE: loop already exists
+    ESP_LOGE(TAG, "esp_event_loop_create_default failed: %s", esp_err_to_name(err));
+    return err;
+  }
+  ESP_RETURN_ON_FALSE(esp_netif_create_default_wifi_sta() != NULL, ESP_FAIL, TAG,
+                      "failed to create default WiFi station netif");
+
+  wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+  ESP_RETURN_ON_ERROR(esp_wifi_init(&init_cfg), TAG, "esp_wifi_init failed");
+  ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL), TAG,
+                      "failed to register WiFi event handler");
+  ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL), TAG,
+                      "failed to register IP event handler");
+
   wifi_config_t wc;
   memset(&wc, 0, sizeof(wc));
   strncpy((char *)wc.sta.ssid, APP_WIFI_SSID, sizeof(wc.sta.ssid) - 1);
   strncpy((char *)wc.sta.password, APP_WIFI_PASS, sizeof(wc.sta.password) - 1);
-  esp_wifi_set_mode(WIFI_MODE_STA);
-  esp_wifi_set_config(WIFI_IF_STA, &wc);
-  if (esp_wifi_start() != ESP_OK) { ESP_LOGE(TAG, "Bat WiFi loi"); return; }
-  esp_wifi_set_max_tx_power(APP_WIFI_TXPWR);
-  web_start();
+  ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "esp_wifi_set_mode failed");
+  ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wc), TAG, "esp_wifi_set_config failed");
+  ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "esp_wifi_start failed");
+  ESP_RETURN_ON_ERROR(esp_wifi_set_max_tx_power(APP_WIFI_TXPWR), TAG, "esp_wifi_set_max_tx_power failed");
+
+  s_wifi_ready = true;
+  ESP_LOGI(TAG, "wifi started: station mode, connecting to ssid='%s', tx_power=%d (0.25 dBm)",
+           APP_WIFI_SSID, APP_WIFI_TXPWR);
+  return ESP_OK;
 }
 
-void app_io_init(void) {
+bool app_io_wifi_connected(void) { return s_wifi_connected; }
+
+void app_io_log_link_status(void) {
+  if (!s_wifi_ready) {
+    ESP_LOGW(TAG, "wifi unavailable: initialization failed");
+    return;
+  }
+  if (!s_wifi_connected) {
+    ESP_LOGW(TAG, "wifi link down: ssid='%s' attempts=%u", APP_WIFI_SSID, (unsigned)s_wifi_attempts);
+    return;
+  }
+  wifi_ap_record_t ap;
+  esp_err_t err = esp_wifi_sta_get_ap_info(&ap);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "wifi link up (ip=%s) but AP info unavailable: %s", s_ip, esp_err_to_name(err));
+    return;
+  }
+  ESP_LOGI(TAG, "wifi link up: ssid='%s' rssi=%d dBm ip=%s, web UI at http://%s",
+           (const char *)ap.ssid, ap.rssi, s_ip, s_ip);
+}
+
+/* ================= Init ================= */
+esp_err_t app_io_init(void) {
+  esp_err_t first_err = ESP_OK;
+  esp_err_t err;
+
   s_mtx = xSemaphoreCreateMutex();
   s_cmd_q = xQueueCreate(8, sizeof(uint8_t));
-  button_init();
-  audio_init();
-  if (!s_tx) printf("CANH BAO: khong khoi tao duoc loa I2S, chay tiep khong co am thanh\n");
-  wifi_init();
+  if (s_mtx == NULL || s_cmd_q == NULL) {
+    ESP_LOGE(TAG, "failed to create state mutex or command queue");
+    return ESP_ERR_NO_MEM;
+  }
+
+  err = button_init();
+  if (err != ESP_OK && first_err == ESP_OK) first_err = err;
+
+  err = audio_init();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "continuing without sound");
+    if (first_err == ESP_OK) first_err = err;
+  }
+
+  err = wifi_init();
+  if (err == ESP_OK) err = web_start();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "continuing without network");
+    if (first_err == ESP_OK) first_err = err;
+  }
+
+  if (first_err == ESP_OK) {
+    ESP_LOGI(TAG, "I/O initialized: button, speaker, wifi, web server");
+  } else {
+    ESP_LOGW(TAG, "I/O initialized with errors, first error: %s", esp_err_to_name(first_err));
+  }
+  return first_err;
 }

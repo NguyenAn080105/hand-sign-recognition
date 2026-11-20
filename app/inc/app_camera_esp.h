@@ -13,18 +13,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#ifndef TENSORFLOW_LITE_MICRO_EXAMPLES_PERSON_DETECTION_ESP_APP_CAMERA_ESP_H_
-#define TENSORFLOW_LITE_MICRO_EXAMPLES_PERSON_DETECTION_ESP_APP_CAMERA_ESP_H_
+#ifndef APP_CAMERA_ESP_H_
+#define APP_CAMERA_ESP_H_
 
 /* esp32-camera is not part of the build on targets/configs without camera */
 #if __has_include("esp_camera.h")
 #include "sensor.h"
 #include "esp_camera.h"
 #endif
+#include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
 
-#include "esp_main.h"
 
 /**
  * PIXFORMAT_RGB565,    // 2BPP/RGB565
@@ -33,7 +33,7 @@ limitations under the License.
  * PIXFORMAT_JPEG,      // JPEG/COMPRESSED
  * PIXFORMAT_RGB888,    // 3BPP/RGB888
  */
-#define CAMERA_PIXEL_FORMAT PIXFORMAT_GRAYSCALE  // nhom: luon dung anh xam
+#define CAMERA_PIXEL_FORMAT PIXFORMAT_GRAYSCALE  // always grayscale
 /*
  * FRAMESIZE_96X96,    // 96x96
  * FRAMESIZE_QQVGA,    // 160x120
@@ -48,7 +48,7 @@ limitations under the License.
  * FRAMESIZE_SXGA,     // 1280x1024
  * FRAMESIZE_UXGA,     // 1600x1200
  */
-#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // nhom: 320x240, cat giua roi thu ve 96x96 nhu notebook
+#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // 320x240, center-cropped and downsampled to the model input size
 
 #if CONFIG_CAMERA_MODULE_WROVER_KIT
 #define CAMERA_MODULE_NAME "Wrover Kit"
@@ -241,10 +241,14 @@ limitations under the License.
 extern "C" {
 #endif
 
-int app_camera_init();
+// Initializes the camera driver and sensor. Logs the failure reason and returns an error on failure.
+esp_err_t app_camera_init(void);
+
+// Releases the camera driver (used before a re-initialization).
+esp_err_t app_camera_deinit(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif  // TENSORFLOW_LITE_MICRO_EXAMPLES_PERSON_DETECTION_ESP_APP_CAMERA_ESP_H_
+#endif  // APP_CAMERA_ESP_H_
