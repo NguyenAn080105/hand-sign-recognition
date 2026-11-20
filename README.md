@@ -69,7 +69,7 @@ Select your development board BSP in menuconfig: `Application Configuration -> S
 Not all dev boards come with camera and you may wish to do inferencing on static images.
 There are 10 [images](static_images/sample_images/README.md) embedded into the application.
 
-  * To switch to CLI mode just define the following line in [esp_main.h](main/esp_main.h):
+  * To switch to CLI mode just define the following line in [esp_main.h](app/inc/esp_main.h):
 
   ```
   #define CLI_ONLY_INFERENCE 1

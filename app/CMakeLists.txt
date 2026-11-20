@@ -12,14 +12,14 @@ endif()
 
 idf_component_register(
     SRCS
-        "image_provider.cc"
-        "main.cc"
-        "main_functions.cc"
-        "app_text.c"
-        "app_io.c"
-        "esp_video_if.c"
-        "app_camera_esp.c"
-        "esp_cli.c"
+        "src/image_provider.cc"
+        "src/main.cc"
+        "src/main_functions.cc"
+        "src/app_text.c"
+        "src/app_io.c"
+        "src/esp_video_if.c"
+        "src/app_camera_esp.c"
+        "src/esp_cli.c"
 
     PRIV_REQUIRES ${pd_priv_reqs}
-    INCLUDE_DIRS "")
+    INCLUDE_DIRS "inc")
