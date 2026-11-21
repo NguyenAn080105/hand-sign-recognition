@@ -5,6 +5,10 @@ sdkconfig.old
 managed_components/
 .cache/
 
+# Audio pipeline outputs (tools/make_sdcard.py)
+raw/
+sdcard/
+
 # Python
 __pycache__/
 *.pyc
