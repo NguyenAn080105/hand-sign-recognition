@@ -27,6 +27,9 @@ limitations under the License.
 
 static const char *TAG = "camera";
 
+// Current vertical flip: APP_CAMERA_VFLIP at boot, changed by app_camera_set_vflip() (web button)
+static volatile bool s_vflip = APP_CAMERA_VFLIP;
+
 esp_err_t app_camera_init(void) {
 #if ESP_CAMERA_SUPPORTED
 #if CONFIG_CAMERA_MODULE_ESP_EYE || CONFIG_CAMERA_MODULE_ESP32_CAM_BOARD
@@ -70,12 +73,13 @@ esp_err_t app_camera_init(void) {
   config.pin_pwdn = CAMERA_PIN_PWDN;
   config.pin_reset = CAMERA_PIN_RESET;
   config.xclk_freq_hz = XCLK_FREQ_HZ;
-  config.jpeg_quality = 10;
-  config.fb_count = 2;
+  config.jpeg_quality = CAMERA_JPEG_QUALITY;
+  config.fb_count = 2;                      // the sensor fills one buffer while the other is read
   config.fb_location = CAMERA_FB_IN_PSRAM;
+  config.grab_mode = CAMERA_GRAB_LATEST;    // always the newest frame: no lag in the video
 #endif // CONFIG_TFLITE_USE_BSP
 
-  // Grayscale QVGA frames; image_provider crops and downsamples them to the model input size.
+  // Color JPEG frames (QVGA, as the dataset); image_provider decodes them to grayscale for the model.
   config.pixel_format = CAMERA_PIXEL_FORMAT;
   config.frame_size = CAMERA_FRAME_SIZE;
 
@@ -91,8 +95,8 @@ esp_err_t app_camera_init(void) {
     esp_camera_deinit();
     return ESP_FAIL;
   }
-  if (s->set_vflip(s, 1) != 0) {  // the sensor delivers vertically flipped frames
-    ESP_LOGW(TAG, "set_vflip failed, frames may be upside down");
+  if (s->set_vflip(s, s_vflip) != 0 || s->set_hmirror(s, APP_CAMERA_HMIRROR) != 0) {
+    ESP_LOGW(TAG, "setting the orientation failed: frames may be upside down");
   }
   if (s->id.PID == OV3660_PID) {
     if (s->set_brightness(s, 1) != 0) {
@@ -103,8 +107,9 @@ esp_err_t app_camera_init(void) {
     }
   }
 
-  ESP_LOGI(TAG, "camera initialized: sensor_pid=0x%04x, QVGA grayscale, xclk=%d Hz",
-           (unsigned)s->id.PID, XCLK_FREQ_HZ);
+  ESP_LOGI(TAG, "camera initialized: sensor_pid=0x%04x, JPEG %dx%d q=%d, xclk=%d Hz, vflip=%d hmirror=%d",
+           (unsigned)s->id.PID, resolution[CAMERA_FRAME_SIZE].width, resolution[CAMERA_FRAME_SIZE].height,
+           CAMERA_JPEG_QUALITY, XCLK_FREQ_HZ, (int)s_vflip, APP_CAMERA_HMIRROR);
   return ESP_OK;
 
 #else
@@ -126,3 +131,23 @@ esp_err_t app_camera_deinit(void) {
   return ESP_ERR_NOT_SUPPORTED;
 #endif
 }
+
+esp_err_t app_camera_set_vflip(bool on) {
+#if ESP_CAMERA_SUPPORTED
+  sensor_t *s = esp_camera_sensor_get();
+  if (s == NULL) return ESP_ERR_INVALID_STATE;
+  if (s->set_vflip(s, on) != 0) {
+    ESP_LOGW(TAG, "set_vflip(%d) failed", (int)on);
+    return ESP_FAIL;
+  }
+  s_vflip = on;
+  ESP_LOGW(TAG, "vertical flip set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_VFLIP,
+           on == APP_CAMERA_VFLIP ? "" : ": the model input now differs from the default orientation");
+  return ESP_OK;
+#else
+  (void)on;
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+bool app_camera_get_vflip(void) { return s_vflip; }

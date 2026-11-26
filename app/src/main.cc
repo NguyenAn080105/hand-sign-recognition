@@ -43,8 +43,10 @@ static void app_task(void *arg) {
 
 extern "C" void app_main(void) {
   ESP_LOGI(TAG, "hand sign recognition firmware starting (ESP-IDF %s)", esp_get_idf_version());
-  // 8 KB stack for text assembly and web state updates
-  if (xTaskCreate(app_task, "app_task", 8 * 1024, NULL, 8, NULL) != pdPASS) {
+  // Core 1, next to the camera: inference keeps the CPU busy for tens of ms per frame and must
+  // never preempt the audio task (core 0, see app_io.c), or the speech stutters.
+  // 8 KB stack for text assembly and web state updates.
+  if (xTaskCreatePinnedToCore(app_task, "app_task", 8 * 1024, NULL, 8, NULL, 1) != pdPASS) {
     ESP_LOGE(TAG, "failed to create the application task, out of memory");
     return;
   }

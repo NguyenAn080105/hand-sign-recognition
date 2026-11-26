@@ -16,6 +16,8 @@ limitations under the License.
 #ifndef APP_CAMERA_ESP_H_
 #define APP_CAMERA_ESP_H_
 
+#include <stdbool.h>
+
 /* esp32-camera is not part of the build on targets/configs without camera */
 #if __has_include("esp_camera.h")
 #include "sensor.h"
@@ -33,7 +35,11 @@ limitations under the License.
  * PIXFORMAT_JPEG,      // JPEG/COMPRESSED
  * PIXFORMAT_RGB888,    // 3BPP/RGB888
  */
-#define CAMERA_PIXEL_FORMAT PIXFORMAT_GRAYSCALE  // always grayscale
+// Same capture settings as the dataset tool (CameraWebServer): color JPEG from the sensor.
+// The web page streams these JPEGs as they are; image_provider decodes them to grayscale for
+// the model, like cv2.imread(..., IMREAD_GRAYSCALE) did on the training images.
+#define CAMERA_PIXEL_FORMAT PIXFORMAT_JPEG
+#define CAMERA_JPEG_QUALITY 12   // 0..63, lower = better quality; the dataset used 12
 /*
  * FRAMESIZE_96X96,    // 96x96
  * FRAMESIZE_QQVGA,    // 160x120
@@ -48,7 +54,10 @@ limitations under the License.
  * FRAMESIZE_SXGA,     // 1280x1024
  * FRAMESIZE_UXGA,     // 1600x1200
  */
-#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // 320x240, center-cropped and downsampled to the model input size
+// QVGA, exactly like the dataset tool (D:\CameraWebServer, CAPTURE_FRAME_SIZE): the model gets the
+// same sensor scaling and JPEG compression it was trained on. image_provider decodes it at full
+// size (it would use 1/2, 1/4 or 1/8 for a larger 4:3 size, keeping >= 320x240).
+#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // 320x240
 
 #if CONFIG_CAMERA_MODULE_WROVER_KIT
 #define CAMERA_MODULE_NAME "Wrover Kit"
@@ -235,7 +244,14 @@ limitations under the License.
 #define CAMERA_PIN_PCLK CONFIG_CAMERA_PIN_PCLK
 #endif
 
-#define XCLK_FREQ_HZ 15000000
+#define XCLK_FREQ_HZ 20000000  // as in the dataset tool (lower clocks give fewer frames per second)
+
+// Orientation at boot, identical to what the dataset was captured with: on the dataset tool's page
+// "Lật dọc" was off and "Lật ngang (gương)" was on (vflip 0, hmirror 1). The model only works in
+// the orientation it was trained with. The web page has a "Lật dọc" button for experiments
+// (app_camera_set_vflip): it is not saved, every boot starts again from APP_CAMERA_VFLIP.
+#define APP_CAMERA_VFLIP   0
+#define APP_CAMERA_HMIRROR 1
 
 #ifdef __cplusplus
 extern "C" {
@@ -246,6 +262,12 @@ esp_err_t app_camera_init(void);
 
 // Releases the camera driver (used before a re-initialization).
 esp_err_t app_camera_deinit(void);
+
+// Experiment only: turns the sensor's vertical flip on or off at run time. It applies to the video
+// and to the model input alike, and is kept across a camera re-initialization (not across a reboot).
+// ESP_ERR_INVALID_STATE when the camera is not running.
+esp_err_t app_camera_set_vflip(bool on);
+bool app_camera_get_vflip(void);
 
 #ifdef __cplusplus
 }

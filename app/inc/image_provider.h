@@ -1,8 +1,15 @@
-/* Camera frame provider: grabs a grayscale frame, center-crops it to a square and resizes it
- * to the model input size.
+/* Camera frame provider.
+ *
+ * A capture task takes JPEG frames from the camera as fast as the sensor delivers them and keeps
+ * the newest one. Two consumers read it independently, so neither slows the other down:
+ *   - the model: image_provider_get_gray() decodes the JPEG to grayscale, center-crops a square
+ *     and box-averages it to the model input size (the training notebook did cv2 grayscale,
+ *     square_crop and INTER_AREA on the same kind of JPEG)
+ *   - the web video: image_provider_get_jpeg() hands out the JPEG as it is (MJPEG stream)
  */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -10,11 +17,23 @@
 extern "C" {
 #endif
 
+// Initializes the camera and starts the capture task. Can be called again after a failure.
 esp_err_t image_provider_init(void);
+// Releases the camera before a new image_provider_init(); does nothing once capturing runs
+// (the capture task then supervises the camera itself).
+void image_provider_deinit(void);
 
-// Captures one frame and writes an out_w x out_h grayscale image (values 0..255) to out.
-// Consecutive capture failures are supervised: after a few, the camera is reinitialized.
+// Waits for a frame newer than the last one returned here (up to 1 s) and writes an
+// out_w x out_h grayscale image (values 0..255) to out.
 esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out);
+
+// Copies the newest JPEG frame that is newer than *seq into *buf, growing it (PSRAM) when needed.
+// Waits up to wait_ms. On success *len is the JPEG size and *seq the frame number.
+// ESP_ERR_TIMEOUT: no new frame in time; ESP_ERR_NO_MEM: buffer could not grow.
+esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint32_t *seq, uint32_t wait_ms);
+
+// Frames per second delivered by the camera (measured over the last ~2 s).
+float image_provider_fps(void);
 
 #ifdef __cplusplus
 }

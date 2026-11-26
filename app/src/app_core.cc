@@ -3,8 +3,14 @@
  *
  * The model is MobileNetV1 0.25 (model_data.h, 96x96 grayscale). Three input modes (English
  * letters, Vietnamese Telex, digits) are switched with the BOOT button; the ambiguous pairs
- * V/2, W/6, O/0 and F/9 are resolved by the current mode. Predictions are debounced, feedback
- * beeps play on a MAX98357A speaker, and the text is shown on a web page (see app_io.c).
+ * V/2, W/6, O/0 and F/9 are resolved by the current mode. Predictions are debounced, every
+ * accepted sign is spoken on a MAX98357A speaker from the clips on the microSD card (a beep when
+ * the clip is missing), and the text is shown on a web page (see app_io.c).
+ *
+ * Startup: boot beep -> self-test of every module (audio, button, SD card, WiFi, web, model,
+ * camera) -> summary table -> READY ("sẵn sàng"). READY needs the model and a first camera frame;
+ * a missing camera is retried every few seconds, a model failure stops the system (FAULT).
+ * Once READY, recognition runs continuously.
  *
  * Adapted from the esp-tflite-micro examples (Apache-2.0).
  */
@@ -21,7 +27,10 @@
 #include "freertos/task.h"
 
 #include "app_io.h"
+#include "app_selftest.h"
 #include "app_text.h"
+#include "audio_player.h"
+#include "audio_tracks.h"
 #include "image_provider.h"
 #include "model_data.h"
 #include "tensorflow/lite/micro/micro_interpreter.h"
@@ -43,6 +52,17 @@ constexpr int64_t HOLD_US = 1000 * 1000;
 
 constexpr int64_t STATUS_PERIOD_US = 15 * 1000 * 1000;  // link and heap status interval
 constexpr TickType_t RETRY_DELAY_TICKS = pdMS_TO_TICKS(100);
+constexpr int64_t CAMERA_RETRY_US = 3 * 1000 * 1000;     // camera re-check interval while not ready
+constexpr int CAMERA_CHECK_FRAMES = 5;                   // capture attempts per camera check
+
+enum sys_state_t {
+  SYS_BOOT,         // self-test running
+  SYS_WAIT_CAMERA,  // everything else is fine, the camera gives no frame yet: retried
+  SYS_READY,        // recognition running
+  SYS_FAULT,        // the model cannot run: recognition disabled
+};
+sys_state_t s_state = SYS_BOOT;
+int64_t s_next_camera_check = 0;
 
 const tflite::Model *s_model = nullptr;
 tflite::MicroInterpreter *s_interp = nullptr;
@@ -51,7 +71,6 @@ TfLiteTensor *s_output = nullptr;
 uint8_t *s_arena = nullptr;
 uint8_t *s_gray = nullptr;  // grayscale frame, MODEL_IMG x MODEL_IMG
 int8_t s_qlut[256];         // pixel -> int8 quantization lookup table
-bool s_ready = false;       // model is loaded and inference can run
 
 int s_hold_cls = -1;
 int64_t s_hold_start = 0;
@@ -65,6 +84,7 @@ bool s_allowed[TEXT_MODE_COUNT][MODEL_NUM_CLASSES];  // classes accepted in each
 float s_prob[MODEL_NUM_CLASSES];
 
 unsigned s_accepted = 0;
+bool s_voice_en = false;  // speech language, chosen on the web page (VIE / ENG); independent of the input mode
 int64_t s_last_status = 0;
 uint32_t s_invoke_failures = 0;
 
@@ -131,10 +151,37 @@ void apply_mode(text_mode_t m) {
     if (!s_allowed[m][c]) s_prob[c] = 0;
 }
 
+// Clip for an accepted class: letters and digits by their character, control signs by name.
+// In Telex mode the digit 5 types the dot-below tone mark, so it says "dấu nặng".
+audio_track_t track_for(int c, text_mode_t m) {
+  if (c == s_idx_ok) return AUDIO_CONFIRM;
+  if (c == s_idx_del) return AUDIO_DELETE;
+  if (c == s_idx_space) return AUDIO_SPACE;
+  if (m == TEXT_MODE_VI && !strcmp(MODEL_LABELS[c], "5")) return AUDIO_TONE_NANG;
+  if (MODEL_LABELS[c][1] != 0) return AUDIO_NONE;  // other multi-letter labels have no clip
+  return audio_track_from_char(MODEL_LABELS[c][0]);
+}
+
+// Speaks the clip in the selected language, or plays the beep when there is no clip
+void say_or_beep(audio_track_t t, io_sound_t beep) {
+  if (t == AUDIO_NONE || !app_io_say(t, s_voice_en)) app_io_sound(beep, 0);
+}
+
+const char *state_tag(sys_state_t s) {  // keys understood by the web page
+  switch (s) {
+    case SYS_BOOT: return "boot";
+    case SYS_WAIT_CAMERA: return "camera";
+    case SYS_READY: return "ready";
+    default: return "fault";
+  }
+}
+
 void publish(const char *last, int pct) {
   char word[WORD_BUF_BYTES];
   text_current_word(word, sizeof(word));
-  app_io_publish(text_committed(), word, text_mode_name(text_get_mode()), last, pct, s_accepted);
+  const io_view_t v = {state_tag(s_state), text_committed(), word, text_mode_name(text_get_mode()),
+                       s_voice_en ? "en" : "vi", last, pct, s_accepted, image_provider_fps()};
+  app_io_publish(&v);
 }
 
 void log_text(const char *event) {
@@ -152,23 +199,29 @@ void next_mode() {
   log_text("mode changed");
 }
 
+// Switches the speech language and says "sẵn sàng" / "ready" in it, so the user hears the change
+void set_language(bool en) {
+  s_voice_en = en;
+  say_or_beep(AUDIO_SYS_READY, SND_KEY);
+  ESP_LOGI(TAG, "speech language: %s", en ? "English (folder 02)" : "Vietnamese (folder 01)");
+}
+
 void do_command(io_cmd_t c) {
   char word[WORD_BUF_BYTES];
   switch (c) {
     case IO_CMD_SPACE:
       text_space();
-      app_io_sound(SND_SPACE, 0);
+      say_or_beep(AUDIO_SPACE, SND_SPACE);
       log_text("web command: space");
       break;
     case IO_CMD_DELETE:
       text_delete();
-      app_io_sound(SND_DELETE, 0);
+      say_or_beep(AUDIO_DELETE, SND_DELETE);
       log_text("web command: delete");
       break;
     case IO_CMD_CONFIRM:
       text_confirm(word, sizeof(word));
-      app_io_sound(SND_CONFIRM, 0);
-      app_io_say(word);
+      say_or_beep(AUDIO_CONFIRM, SND_CONFIRM);
       log_text("web command: confirm word");
       break;
     case IO_CMD_CLEAR:
@@ -179,6 +232,11 @@ void do_command(io_cmd_t c) {
     case IO_CMD_MODE:
       next_mode();
       break;
+    case IO_CMD_LANG_VI:
+    case IO_CMD_LANG_EN:
+      set_language(c == IO_CMD_LANG_EN);
+      break;
+
     default:
       break;
   }
@@ -188,20 +246,19 @@ void on_accept(int c) {
   char word[WORD_BUF_BYTES];
   char event[40];
   s_accepted++;
+  const audio_track_t t = track_for(c, text_get_mode());
   if (c == s_idx_space) {
     text_space();
-    app_io_sound(SND_SPACE, 0);
+    say_or_beep(t, SND_SPACE);
   } else if (c == s_idx_del) {
     text_delete();
-    app_io_sound(SND_DELETE, 0);
+    say_or_beep(t, SND_DELETE);
   } else if (c == s_idx_ok) {
     text_confirm(word, sizeof(word));
-    app_io_sound(SND_CONFIRM, 0);
-    app_io_say(word);
+    say_or_beep(t, SND_CONFIRM);
   } else {
     text_key(MODEL_LABELS[c][0]);
-    app_io_sound(SND_KEY, 0);
-    app_io_say(MODEL_LABELS[c]);
+    say_or_beep(t, SND_KEY);
   }
   snprintf(event, sizeof(event), "sign accepted: %s", MODEL_LABELS[c]);
   log_text(event);
@@ -273,19 +330,8 @@ esp_err_t init_model() {
 
   s_arena = (uint8_t *)heap_caps_malloc_prefer(TENSOR_ARENA_BYTES, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
                                                MALLOC_CAP_8BIT);
-  s_gray = (uint8_t *)heap_caps_malloc(MODEL_IMG * MODEL_IMG, MALLOC_CAP_8BIT);
-  if (s_arena == nullptr || s_gray == nullptr) {
-    ESP_LOGE(TAG, "buffer allocation failed: arena=%u bytes (%s), frame=%d bytes (%s)",
-             (unsigned)TENSOR_ARENA_BYTES, s_arena ? "ok" : "FAILED",
-             MODEL_IMG * MODEL_IMG, s_gray ? "ok" : "FAILED");
-    heap_caps_free(s_arena);
-    heap_caps_free(s_gray);
-    s_arena = nullptr;
-    s_gray = nullptr;
-    return ESP_ERR_NO_MEM;
-  }
-  ESP_LOGI(TAG, "buffers allocated: tensor arena=%u bytes, frame=%d bytes",
-           (unsigned)TENSOR_ARENA_BYTES, MODEL_IMG * MODEL_IMG);
+  ESP_RETURN_ON_FALSE(s_arena != nullptr, ESP_ERR_NO_MEM, TAG, "tensor arena allocation failed (%u bytes)",
+                      (unsigned)TENSOR_ARENA_BYTES);
 
   static tflite::MicroMutableOpResolver<MAX_OPS> resolver;
   ESP_RETURN_ON_ERROR(register_ops(resolver), TAG, "failed to register model ops");
@@ -322,47 +368,119 @@ esp_err_t init_model() {
   return ESP_OK;
 }
 
+// Self-test of the model: load it, then run one inference on a blank frame.
+esp_err_t check_model() {
+  esp_err_t err = init_model();
+  if (err != ESP_OK) {
+    selftest_report("model", ST_FAIL, "%s: recognition disabled", esp_err_to_name(err));
+    return err;
+  }
+  memset(s_input->data.int8, MODEL_INPUT_ZERO_POINT, MODEL_IMG * MODEL_IMG);
+  const int64_t t0 = esp_timer_get_time();
+  if (s_interp->Invoke() != kTfLiteOk) {
+    selftest_report("model", ST_FAIL, "test inference failed: recognition disabled");
+    return ESP_FAIL;
+  }
+  const int ms = (int)((esp_timer_get_time() - t0) / 1000);
+  build_tables();
+  selftest_report("model", ST_PASS, "%d classes, arena %u KB, test inference %d ms", MODEL_NUM_CLASSES,
+                  (unsigned)((s_interp->arena_used_bytes() + 512) / 1024), ms);
+  return ESP_OK;
+}
+
+// Self-test of the camera: (re)initialize it and capture a frame. The first frames after an
+// init can fail while the sensor settles, so a few attempts are made.
+esp_err_t check_camera(bool reinit) {
+  if (reinit) image_provider_deinit();
+  esp_err_t err = image_provider_init();
+  if (err != ESP_OK) {
+    selftest_report("camera", ST_FAIL, "init %s: waiting for the camera", esp_err_to_name(err));
+    return err;
+  }
+  for (int i = 0; i < CAMERA_CHECK_FRAMES; i++) {
+    err = image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray);
+    if (err == ESP_OK) {
+      selftest_report("camera", ST_PASS, "frame captured (%d attempt%s)", i + 1, i ? "s" : "");
+      return ESP_OK;
+    }
+    vTaskDelay(RETRY_DELAY_TICKS);
+  }
+  selftest_report("camera", ST_FAIL, "no frame after %d attempts: waiting for the camera", CAMERA_CHECK_FRAMES);
+  return err;
+}
+
+// Every check passed: start recognition and tell the user.
+void become_ready() {
+  s_state = SYS_READY;
+  s_hold_cls = -1;
+  s_hold_done = false;
+  say_or_beep(AUDIO_SYS_READY, SND_READY);  // "sẵn sàng"
+  ESP_LOGI(TAG, "===== SYSTEM READY (%d warnings) ===== web page: http://%s  wifi: %s / %s",
+           selftest_count(ST_WARN), APP_AP_IP, APP_AP_SSID, APP_AP_PASS);
+  ESP_LOGI(TAG, "BOOT button switches mode (1 beep EN, 2 beeps VI Telex, 3 beeps NUM), mode=%s",
+           mode_tag(text_get_mode()));
+  publish("", 0);
+}
+
 }  // namespace
 
 esp_err_t app_init(void) {
-  esp_err_t first_err = ESP_OK;
-
-  esp_err_t err = init_model();
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "model initialization failed: %s, inference disabled", esp_err_to_name(err));
-    return err;
-  }
-  build_tables();
-  s_ready = true;
-
-  // Camera and I/O are not fatal: the camera is retried by the capture supervisor and the
-  // application keeps running without sound or network.
-  err = image_provider_init();
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "camera unavailable at startup: %s, capture supervisor will retry", esp_err_to_name(err));
-    first_err = err;
-  }
-
+  ESP_LOGI(TAG, "===== SELF-TEST =====");
+  s_state = SYS_BOOT;
   text_reset();
   text_set_mode(TEXT_MODE_VI);
-  err = app_io_init();
-  if (err != ESP_OK && first_err == ESP_OK) first_err = err;
 
-  app_io_sound(SND_START, 0);
-  ESP_LOGI(TAG, "ready: BOOT button switches mode (1 beep EN, 2 beeps VI Telex, 3 beeps NUM), mode=%s",
-           mode_tag(text_get_mode()));
-  publish("", 0);
+  // 1. Speaker first, so the user hears at once that the board is starting
+  esp_err_t first_err = app_io_audio_init();
+  app_io_sound(SND_BOOT, 0);
+
+  // 2. Button, SD card, WiFi, web (each reports its own result)
+  esp_err_t err = app_io_init();
+  if (err != ESP_OK && first_err == ESP_OK) first_err = err;
+  publish("", 0);  // the page shows "starting" while the model and the camera are checked
+
+  // 3. Model and camera: both are needed to recognize signs
+  const esp_err_t model_err = check_model();
+  s_gray = (uint8_t *)heap_caps_malloc(MODEL_IMG * MODEL_IMG, MALLOC_CAP_8BIT);
+  const esp_err_t cam_err = s_gray ? check_camera(false) : ESP_ERR_NO_MEM;
+  if (s_gray == nullptr) selftest_report("camera", ST_FAIL, "no memory for the frame buffer");
+
+  selftest_print();
+
+  if (model_err != ESP_OK || s_gray == nullptr) {
+    s_state = SYS_FAULT;
+    ESP_LOGE(TAG, "===== SYSTEM FAULT ===== recognition disabled, see the self-test above");
+    publish("", 0);
+    return model_err != ESP_OK ? model_err : ESP_ERR_NO_MEM;
+  }
+  if (cam_err != ESP_OK) {
+    s_state = SYS_WAIT_CAMERA;
+    s_next_camera_check = esp_timer_get_time() + CAMERA_RETRY_US;
+    ESP_LOGW(TAG, "===== WAITING FOR CAMERA ===== retry every %d s", (int)(CAMERA_RETRY_US / 1000000));
+    publish("", 0);
+    return cam_err;
+  }
+  become_ready();
   return first_err;
 }
 
 void app_loop(void) {
-  if (!s_ready) {
-    static bool not_ready_logged = false;
-    if (!not_ready_logged) {
-      ESP_LOGE(TAG, "application is not ready, inference is disabled");
-      not_ready_logged = true;
-    }
+  if (s_state != SYS_READY) {
+    while (app_io_get_cmd() != IO_CMD_NONE) {}  // web buttons do nothing until ready
+  }
+  if (s_state == SYS_FAULT) {
     vTaskDelay(pdMS_TO_TICKS(1000));
+    return;
+  }
+  if (s_state != SYS_READY) {  // SYS_WAIT_CAMERA: check the camera again from time to time
+    if (esp_timer_get_time() >= s_next_camera_check) {
+      if (check_camera(true) == ESP_OK) {
+        become_ready();
+      } else {
+        s_next_camera_check = esp_timer_get_time() + CAMERA_RETRY_US;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(200));
     return;
   }
 
@@ -412,8 +530,8 @@ void app_loop(void) {
   if (t2 - s_last_status > STATUS_PERIOD_US) {  // periodic supervision report
     s_last_status = t2;
     app_io_log_link_status();
-    ESP_LOGI(TAG, "status: accepted_signs=%u heap_internal=%u heap_psram=%u",
-             s_accepted, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+    ESP_LOGI(TAG, "status: accepted_signs=%u audio_underruns=%u heap_internal=%u heap_psram=%u",
+             s_accepted, (unsigned)audio_player_underruns(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   }
   vTaskDelay(1);  // yield to the idle task (watchdog)

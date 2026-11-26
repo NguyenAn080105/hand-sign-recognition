@@ -1,9 +1,13 @@
-/* Product I/O: MAX98357A speaker (I2S), BOOT button, WiFi (joins a hotspot)
- * and the web page that shows the text.
+/* Product I/O, glue between the application and the reusable components:
+ *   audio_player  MAX98357A speaker: beeps and character clips from the microSD card (sd_audio)
+ *   wifi_link     the board's own WiFi access point, fixed IP
+ *   web_ui        the web page: text, commands, speech language and the live camera view
+ * plus the BOOT button. Every init step reports its result to the self-test (app_selftest.h).
  */
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -11,13 +15,22 @@ extern "C" {
 #endif
 
 // ===== Configuration =====
-#define APP_WIFI_SSID   "Iphone7"       // hotspot SSID (2.4 GHz)
-#define APP_WIFI_PASS   "12345678Dk!"
-#define APP_WIFI_TXPWR  60              // units of 0.25 dBm: 60 = 15 dBm, limits supply droop while the camera and WiFi run
+#define APP_AP_SSID        "HandSign-ESP32"  // WiFi network created by the board
+#define APP_AP_PASS        "handsign123"     // WPA2, 8..63 characters
+#define APP_AP_IP          "192.168.4.1"     // web page: http://192.168.4.1
+#define APP_AP_CHANNEL     6
+#define APP_AP_MAX_CLIENTS 4
+#define APP_VIDEO_PORT     81                // MJPEG camera stream: http://APP_AP_IP:81/stream
+#define APP_WIFI_TXPWR     60                // units of 0.25 dBm: 60 = 15 dBm, limits supply droop while the camera and WiFi run
+
 #define APP_I2S_BCLK    42              // MAX98357A BCLK
 #define APP_I2S_WS      2               // MAX98357A LRC
 #define APP_I2S_DOUT    41              // MAX98357A DIN
+#define APP_VOLUME_PCT  50              // clip volume in percent (the clips are normalized loud)
 #define APP_BUTTON_GPIO 0               // BOOT button (active low)
+#define APP_SD_CLK      39              // on-board microSD slot, 1-bit mode
+#define APP_SD_CMD      38
+#define APP_SD_D0       40
 
 typedef enum {
   IO_CMD_NONE = 0,
@@ -26,33 +39,52 @@ typedef enum {
   IO_CMD_CONFIRM,   // confirm word
   IO_CMD_CLEAR,     // clear all
   IO_CMD_MODE,      // switch mode
+  IO_CMD_LANG_VI,   // speak the clips in Vietnamese (folder 01)
+  IO_CMD_LANG_EN,   // speak the clips in English (folder 02)
 } io_cmd_t;
 
 typedef enum {
-  SND_START = 0,    // startup finished
-  SND_KEY,          // sign accepted
+  SND_BOOT = 0,       // power on: self-test running
+  SND_READY,          // system ready (used when the "sẵn sàng" clip is not on the card)
+  SND_KEY,            // sign accepted
   SND_SPACE,
   SND_DELETE,
   SND_CONFIRM,
-  SND_MODE,         // arg = number of beeps (1, 2, 3 by mode)
+  SND_MODE,           // arg = number of beeps (1, 2, 3 by mode)
+  SND_CLIENT_JOIN,    // a phone joined the board's WiFi
+  SND_CLIENT_LEAVE,
 } io_sound_t;
 
-// Brings up the button, speaker, WiFi and web server. The subsystems fail independently: a
-// failure is logged, the remaining subsystems are still started and the first error is returned.
+// Step 1: the speaker, first so that the boot beep plays at once.
+esp_err_t app_io_audio_init(void);
+// Step 2: button, SD card clips, WiFi access point and web server. The subsystems fail
+// independently; the first error is returned and the rest keeps running.
 esp_err_t app_io_init(void);
 
 io_cmd_t app_io_get_cmd(void);          // command from the web page, non-blocking
 bool app_io_button_pressed(void);       // true when BOOT was just pressed
 void app_io_sound(io_sound_t s, int arg);
-void app_io_say(const char *label);     // reserved: speak the sign/word through the speaker (no audio clips yet)
 
-bool app_io_wifi_connected(void);       // true while the station has an IP address
-const char *app_io_ip(void);            // "" until an IP address is obtained
-void app_io_log_link_status(void);      // logs WiFi link state (SSID, RSSI, IP) for supervision
+// Queues clip `track` (audio_track_t, see audio_tracks.h) from folder 02 (english) or 01 (Vietnamese);
+// a track missing from folder 02 falls back to folder 01. Non-blocking. Returns false when the clip
+// cannot be played (no card, missing file, queue full): the caller should beep instead.
+bool app_io_say(uint16_t track, bool english);
 
-// Update the state shown on the web page
-void app_io_publish(const char *text, const char *word, const char *mode,
-                    const char *last, int last_pct, unsigned accepted);
+void app_io_log_link_status(void);      // logs the access point state for supervision
+
+// State shown on the web page
+typedef struct {
+  const char *status;   // "boot", "camera", "ready" or "fault"
+  const char *text;     // committed text (UTF-8)
+  const char *word;     // word being typed
+  const char *mode;     // input mode name
+  const char *lang;     // speech language: "vi" or "en"
+  const char *last;     // label seen in the last frame, "" for none
+  int last_pct;
+  unsigned accepted;
+  float cam_fps;        // frames per second delivered by the camera
+} io_view_t;
+void app_io_publish(const io_view_t *v);
 
 #ifdef __cplusplus
 }

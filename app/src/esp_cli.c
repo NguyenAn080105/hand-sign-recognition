@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 
 #include "esp_cli.h"
+#include "app_selftest.h"
 
 static const char *TAG = "esp_cli";
 
@@ -91,7 +92,18 @@ static int mem_dump_cli_handler(int argc, char *argv[])
     return 0;
 }
 
+static int selftest_cli_handler(int argc, char *argv[])
+{
+    selftest_print();
+    return 0;
+}
+
 static const esp_console_cmd_t diag_cmds[] = {
+    {
+        .command = "selftest",
+        .help = "Print the startup self-test results",
+        .func = selftest_cli_handler,
+    },
     {
         .command = "mem-dump",
         .help = "Print free, largest and minimum-ever free heap (internal and SPIRAM)",
