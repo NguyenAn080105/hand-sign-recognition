@@ -4,7 +4,7 @@
 #
 
 set(app_priv_reqs console driver esp_driver_gpio esp_timer
-    audio_player audio_tracks sd_audio wifi_link web_ui)
+    audio_player audio_tracks sd_audio wifi_link web_ui lcd_view)
 
 idf_component_register(
     SRCS

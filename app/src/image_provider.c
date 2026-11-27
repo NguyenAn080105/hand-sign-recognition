@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
@@ -36,6 +37,10 @@ typedef struct {
 } jpeg_slot_t;
 
 static SemaphoreHandle_t s_mtx = NULL;
+// Wakes every reader waiting for a frame (set and cleared at once: a broadcast). Readers used to poll
+// with vTaskDelay(pdMS_TO_TICKS(5)), which is 0 ticks at CONFIG_FREERTOS_HZ=100: they spun on the CPU.
+static EventGroupHandle_t s_frame_evt = NULL;
+#define FRAME_BIT BIT0
 static jpeg_slot_t s_slot[2];   // [s_front] is readable, the other one is filled by the capture task
 static int s_front = 0;
 static volatile uint32_t s_seq = 0;   // number of the frame in the front slot, 0 = none yet
@@ -105,6 +110,8 @@ static void capture_task(void *arg) {
     s_front = !s_front;
     s_seq++;
     xSemaphoreGive(s_mtx);
+    xEventGroupSetBits(s_frame_evt, FRAME_BIT);  // releases the readers blocked on the bit
+    xEventGroupClearBits(s_frame_evt, FRAME_BIT);
 
     if (s_fail_count > 0) {
       ESP_LOGI(TAG, "frame capture recovered after %u failures", (unsigned)s_fail_count);
@@ -125,7 +132,8 @@ static void capture_task(void *arg) {
 esp_err_t image_provider_init(void) {
   if (s_running) return ESP_OK;
   if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
-  if (s_mtx == NULL) return ESP_ERR_NO_MEM;
+  if (s_frame_evt == NULL) s_frame_evt = xEventGroupCreate();
+  if (s_mtx == NULL || s_frame_evt == NULL) return ESP_ERR_NO_MEM;
 
   esp_err_t err = app_camera_init();  // logs the reason on failure
   if (err != ESP_OK) return err;
@@ -148,7 +156,7 @@ void image_provider_deinit(void) {
 float image_provider_fps(void) { return s_fps; }
 
 esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint32_t *seq, uint32_t wait_ms) {
-  if (s_mtx == NULL) return ESP_ERR_INVALID_STATE;
+  if (s_mtx == NULL || s_frame_evt == NULL) return ESP_ERR_INVALID_STATE;
   const int64_t end = esp_timer_get_time() + (int64_t)wait_ms * 1000;
   for (;;) {
     if (s_seq != 0 && s_seq != *seq) {
@@ -174,7 +182,9 @@ esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint3
       return err;
     }
     if (esp_timer_get_time() >= end) return ESP_ERR_TIMEOUT;
-    vTaskDelay(pdMS_TO_TICKS(5));
+    // Sleep until the next frame. At most 1 tick, so a frame that arrives between the check above
+    // and this wait (its broadcast missed) costs one tick, not a frame period.
+    (void)xEventGroupWaitBits(s_frame_evt, FRAME_BIT, pdFALSE, pdFALSE, 1);
   }
 }
 

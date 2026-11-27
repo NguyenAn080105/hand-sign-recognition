@@ -1,9 +1,11 @@
 /* Application core: runs the hand sign model on camera frames and turns the predictions
  * into text.
  *
- * The model is MobileNetV1 0.25 (model_data.h, 96x96 grayscale). Three input modes (English
- * letters, Vietnamese Telex, digits) are switched with the BOOT button; the ambiguous pairs
- * V/2, W/6, O/0 and F/9 are resolved by the current mode. Predictions are debounced, every
+ * The model is MobileNetV1 0.25 (model_data.h, 96x96 grayscale). Four input modes (digits,
+ * Vietnamese Telex, Vietnamese letters, English letters) are chosen on the web page or cycled with
+ * the BOOT button. Letters and digits never mix: the mode removes the other kind from the model
+ * output, so the look-alike pairs V/2, W/6, O/0 and F/9 give the letter in a letter mode and the
+ * digit in the number mode. Predictions are debounced, every
  * accepted sign is spoken on a MAX98357A speaker from the clips on the microSD card (a beep when
  * the clip is missing), and the text is shown on a web page (see app_io.c).
  *
@@ -84,7 +86,7 @@ bool s_allowed[TEXT_MODE_COUNT][MODEL_NUM_CLASSES];  // classes accepted in each
 float s_prob[MODEL_NUM_CLASSES];
 
 unsigned s_accepted = 0;
-bool s_voice_en = false;  // speech language, chosen on the web page (VIE / ENG); independent of the input mode
+bool s_num_voice_en = false;  // number mode only: digits spoken in English (web VIE / ENG buttons)
 int64_t s_last_status = 0;
 uint32_t s_invoke_failures = 0;
 
@@ -93,10 +95,21 @@ bool should_log(uint32_t occurrence) { return occurrence == 1 || occurrence % 50
 
 const char *mode_tag(text_mode_t m) {
   switch (m) {
-    case TEXT_MODE_EN: return "EN";
-    case TEXT_MODE_VI: return "VI";
     case TEXT_MODE_NUM: return "NUM";
+    case TEXT_MODE_VI_TELEX: return "TELEX";
+    case TEXT_MODE_VI: return "VI";
+    case TEXT_MODE_EN: return "EN";
     default: return "?";
+  }
+}
+
+// Speech language: English mode speaks English, the Vietnamese modes Vietnamese, the number mode
+// the language chosen with the web VIE / ENG buttons
+bool voice_en() {
+  switch (text_get_mode()) {
+    case TEXT_MODE_EN: return true;
+    case TEXT_MODE_NUM: return s_num_voice_en;
+    default: return false;
   }
 }
 
@@ -128,11 +141,14 @@ void build_tables() {
       }
     }
   }
+  // Letters and digits never mix: letter modes accept only letters, the number mode only digits.
+  // Single exception: in Telex the 5 sign is the dot-below key (J is a motion sign, not in the model).
   for (int c = 0; c < MODEL_NUM_CLASSES; c++) {
     bool other = !is_letter(c) && !is_digit(c);  // control signs and NONE are always accepted
-    s_allowed[TEXT_MODE_EN][c] = other || is_letter(c);
-    s_allowed[TEXT_MODE_VI][c] = other || is_letter(c) || !strcmp(MODEL_LABELS[c], "5");  // 5 = dot-below tone mark
     s_allowed[TEXT_MODE_NUM][c] = other || is_digit(c);
+    s_allowed[TEXT_MODE_VI_TELEX][c] = other || is_letter(c) || !strcmp(MODEL_LABELS[c], "5");
+    s_allowed[TEXT_MODE_VI][c] = other || is_letter(c);
+    s_allowed[TEXT_MODE_EN][c] = other || is_letter(c);
   }
   ESP_LOGI(TAG, "label tables built: none=%d confirm=%d delete=%d space=%d",
            s_idx_none, s_idx_ok, s_idx_del, s_idx_space);
@@ -151,20 +167,21 @@ void apply_mode(text_mode_t m) {
     if (!s_allowed[m][c]) s_prob[c] = 0;
 }
 
-// Clip for an accepted class: letters and digits by their character, control signs by name.
-// In Telex mode the digit 5 types the dot-below tone mark, so it says "dấu nặng".
-audio_track_t track_for(int c, text_mode_t m) {
-  if (c == s_idx_ok) return AUDIO_CONFIRM;
-  if (c == s_idx_del) return AUDIO_DELETE;
-  if (c == s_idx_space) return AUDIO_SPACE;
-  if (m == TEXT_MODE_VI && !strcmp(MODEL_LABELS[c], "5")) return AUDIO_TONE_NANG;
-  if (MODEL_LABELS[c][1] != 0) return AUDIO_NONE;  // other multi-letter labels have no clip
-  return audio_track_from_char(MODEL_LABELS[c][0]);
+// Clip for an accepted sign that was typed: what the key did in Telex (W -> "ư", S -> "dấu sắc",
+// AA -> "ớ"...), otherwise the character itself (W in the other modes -> "vê kép" / "double-u").
+audio_track_t track_for_key(char k, text_fx_t fx) {
+  static const audio_track_t FX_TRACK[] = {
+      AUDIO_NONE,      AUDIO_TONE_SAC, AUDIO_TONE_HUYEN, AUDIO_TONE_HOI, AUDIO_TONE_NGA, AUDIO_TONE_NANG,
+      AUDIO_A_BREVE,   AUDIO_A_CIRC,   AUDIO_E_CIRC,     AUDIO_O_CIRC,   AUDIO_O_HORN,   AUDIO_U_HORN,
+      AUDIO_D_STROKE,
+  };
+  if (fx != TEXT_FX_KEY && (unsigned)fx < sizeof(FX_TRACK) / sizeof(FX_TRACK[0])) return FX_TRACK[fx];
+  return audio_track_from_char(k);
 }
 
-// Speaks the clip in the selected language, or plays the beep when there is no clip
+// Speaks the clip in the language of the current mode, or plays the beep when there is no clip
 void say_or_beep(audio_track_t t, io_sound_t beep) {
-  if (t == AUDIO_NONE || !app_io_say(t, s_voice_en)) app_io_sound(beep, 0);
+  if (t == AUDIO_NONE || !app_io_say(t, voice_en())) app_io_sound(beep, 0);
 }
 
 const char *state_tag(sys_state_t s) {  // keys understood by the web page
@@ -180,7 +197,8 @@ void publish(const char *last, int pct) {
   char word[WORD_BUF_BYTES];
   text_current_word(word, sizeof(word));
   const io_view_t v = {state_tag(s_state), text_committed(), word, text_mode_name(text_get_mode()),
-                       s_voice_en ? "en" : "vi", last, pct, s_accepted, image_provider_fps()};
+                       (int)text_get_mode(), voice_en() ? "en" : "vi", last, pct, s_accepted,
+                       image_provider_fps()};
   app_io_publish(&v);
 }
 
@@ -190,20 +208,23 @@ void log_text(const char *event) {
   ESP_LOGI(TAG, "%s | mode=%s | text=\"%s%s\"", event, mode_tag(text_get_mode()), text_committed(), word);
 }
 
-void next_mode() {
-  text_mode_t m = (text_mode_t)((text_get_mode() + 1) % TEXT_MODE_COUNT);
+// Switches the input mode (web buttons or BOOT); a sign being held starts over in the new mode
+void set_mode(text_mode_t m) {
   text_set_mode(m);
   s_hold_cls = -1;
   s_hold_done = false;
-  app_io_sound(SND_MODE, (int)m + 1);  // 1, 2 or 3 beeps
+  app_io_sound(SND_MODE, (int)m + 1);  // 1..4 beeps: Số, Telex, Tiếng Việt, Tiếng Anh
   log_text("mode changed");
 }
 
-// Switches the speech language and says "sẵn sàng" / "ready" in it, so the user hears the change
+void next_mode() { set_mode((text_mode_t)((text_get_mode() + 1) % TEXT_MODE_COUNT)); }
+
+// Number mode: switches the language of the digits and says "sẵn sàng" / "ready" in it
 void set_language(bool en) {
-  s_voice_en = en;
+  s_num_voice_en = en;
+  if (text_get_mode() != TEXT_MODE_NUM) set_mode(TEXT_MODE_NUM);  // the buttons only exist in number mode
   say_or_beep(AUDIO_SYS_READY, SND_KEY);
-  ESP_LOGI(TAG, "speech language: %s", en ? "English (folder 02)" : "Vietnamese (folder 01)");
+  ESP_LOGI(TAG, "number voice: %s", en ? "English (folder 02)" : "Vietnamese (folder 01)");
 }
 
 void do_command(io_cmd_t c) {
@@ -229,9 +250,10 @@ void do_command(io_cmd_t c) {
       app_io_sound(SND_DELETE, 0);
       log_text("web command: clear all");
       break;
-    case IO_CMD_MODE:
-      next_mode();
-      break;
+    case IO_CMD_MODE_NUM:      set_mode(TEXT_MODE_NUM); break;
+    case IO_CMD_MODE_VI_TELEX: set_mode(TEXT_MODE_VI_TELEX); break;
+    case IO_CMD_MODE_VI:       set_mode(TEXT_MODE_VI); break;
+    case IO_CMD_MODE_EN:       set_mode(TEXT_MODE_EN); break;
     case IO_CMD_LANG_VI:
     case IO_CMD_LANG_EN:
       set_language(c == IO_CMD_LANG_EN);
@@ -246,19 +268,18 @@ void on_accept(int c) {
   char word[WORD_BUF_BYTES];
   char event[40];
   s_accepted++;
-  const audio_track_t t = track_for(c, text_get_mode());
   if (c == s_idx_space) {
     text_space();
-    say_or_beep(t, SND_SPACE);
+    say_or_beep(AUDIO_SPACE, SND_SPACE);
   } else if (c == s_idx_del) {
     text_delete();
-    say_or_beep(t, SND_DELETE);
+    say_or_beep(AUDIO_DELETE, SND_DELETE);
   } else if (c == s_idx_ok) {
     text_confirm(word, sizeof(word));
-    say_or_beep(t, SND_CONFIRM);
-  } else {
-    text_key(MODEL_LABELS[c][0]);
-    say_or_beep(t, SND_KEY);
+    say_or_beep(AUDIO_CONFIRM, SND_CONFIRM);
+  } else if (MODEL_LABELS[c][1] == 0) {  // a letter or a digit
+    const char k = MODEL_LABELS[c][0];
+    say_or_beep(track_for_key(k, text_key(k)), SND_KEY);
   }
   snprintf(event, sizeof(event), "sign accepted: %s", MODEL_LABELS[c]);
   log_text(event);
@@ -428,7 +449,7 @@ esp_err_t app_init(void) {
   ESP_LOGI(TAG, "===== SELF-TEST =====");
   s_state = SYS_BOOT;
   text_reset();
-  text_set_mode(TEXT_MODE_VI);
+  text_set_mode(TEXT_MODE_VI_TELEX);
 
   // 1. Speaker first, so the user hears at once that the board is starting
   esp_err_t first_err = app_io_audio_init();
@@ -506,11 +527,23 @@ void app_loop(void) {
   const int64_t t2 = esp_timer_get_time();
 
   read_probs();
+  // Diagnosis: the raw model output, before the mode removes classes (e.g. the digit 1 in letter
+  // modes). Tells a model error (raw top1 wrong) from a mode filter effect (raw top1 right).
+  int r[3] = {-1, -1, -1};
+  for (int c = 0; c < MODEL_NUM_CLASSES; c++) {
+    if (r[0] < 0 || s_prob[c] > s_prob[r[0]]) { r[2] = r[1]; r[1] = r[0]; r[0] = c; }
+    else if (r[1] < 0 || s_prob[c] > s_prob[r[1]]) { r[2] = r[1]; r[1] = c; }
+    else if (r[2] < 0 || s_prob[c] > s_prob[r[2]]) { r[2] = c; }
+  }
+  int rp[3];  // apply_mode() changes s_prob: keep the raw percentages
+  for (int k = 0; k < 3; k++) rp[k] = (int)lroundf(s_prob[r[k]] * 100.0f);
   apply_mode(text_get_mode());
   int p1, c2, p2;
   const int c1 = top2(&p1, &c2, &p2);
-  ESP_LOGI(TAG, "frame: top1=%s %d%% top2=%s %d%% capture=%d ms infer=%d ms",
-           MODEL_LABELS[c1], p1, MODEL_LABELS[c2], p2, (int)((t1 - t0) / 1000), (int)((t2 - t1) / 1000));
+  ESP_LOGI(TAG, "frame: raw=%s %d%% %s %d%% %s %d%% | mode %s -> top1=%s %d%% top2=%s %d%% | capture=%d ms infer=%d ms",
+           MODEL_LABELS[r[0]], rp[0], MODEL_LABELS[r[1]], rp[1], MODEL_LABELS[r[2]], rp[2],
+           mode_tag(text_get_mode()), MODEL_LABELS[c1], p1, MODEL_LABELS[c2], p2, (int)((t1 - t0) / 1000),
+           (int)((t2 - t1) / 1000));
 
   // Debounce: accept a sign once the same label is held with enough confidence for >= 1 s.
   // To type the same letter twice (e.g. AA for Â), lower the hand (NONE) or change sign in between.

@@ -22,6 +22,7 @@
 #include "app_camera_esp.h"
 #include "app_selftest.h"
 #include "image_provider.h"
+#include "lcd_view.h"
 #include "audio_player.h"
 #include "audio_tracks.h"
 #include "sd_audio.h"
@@ -196,8 +197,14 @@ static const char PAGE[] =
 ".cap{font-size:13px;color:#9fb3a8;margin-top:4px}"
 "</style></head><body>"
 "<h3>Nhận diện ngôn ngữ ký hiệu tay – ESP32-S3</h3>"
-"<div class=\"row\"><span class=\"tag\">Trạng thái: <b id=\"s\">-</b></span>"
-"<span class=\"seg\"><button id=\"lv\" onclick=\"c('vi')\">VIE</button>"
+"<div class=\"row\"><span class=\"tag\">Trạng thái: <b id=\"s\">-</b></span></div>"
+"<div class=\"row\"><span class=\"cap\">Chế độ:</span><span class=\"seg\">"
+"<button id=\"mo0\" onclick=\"c('m_num')\">Số</button>"
+"<button id=\"mo1\" onclick=\"c('m_telex')\">Tiếng Việt (Telex)</button>"
+"<button id=\"mo2\" onclick=\"c('m_vi')\">Tiếng Việt</button>"
+"<button id=\"mo3\" onclick=\"c('m_en')\">Tiếng Anh</button></span>"
+"<span class=\"cap\">Giọng đọc: <b id=\"gv\">-</b></span>"
+"<span class=\"seg\" id=\"lg\" style=\"display:none\"><button id=\"lv\" onclick=\"c('vi')\">VIE</button>"
 "<button id=\"le\" onclick=\"c('en')\">ENG</button></span></div>"
 "<div class=\"row\"><div><div class=\"cam\"><img id=\"cam\" alt=\"camera\"><div id=\"box\" style=\"left:12.5%;top:0;width:75%;height:100%\"></div></div>"
 "<div class=\"cap\">Camera – đưa tay vào khung vàng</div></div>"
@@ -215,7 +222,6 @@ static const char PAGE[] =
 "<div class=\"row\"><button onclick=\"c('space')\">Cách</button>"
 "<button onclick=\"c('del')\">Xoá 1 ký tự</button>"
 "<button onclick=\"c('ok')\">Chốt từ</button>"
-"<button onclick=\"c('mode')\">Đổi chế độ</button>"
 "<button class=\"alt\" onclick=\"c('clear')\">Xoá hết</button></div>"
 "<script>"
 "const $=i=>document.getElementById(i);"
@@ -227,6 +233,8 @@ static const char PAGE[] =
 "$('f').textContent=s.fps;"
 "VF=!!s.vf;$('vb').textContent='Lật dọc: '+(VF?'BẬT':'TẮT')+(s.vf==s.vf0?' (mặc định)':'');"
 "$('vb').style.background=s.vf==s.vf0?'':'#8a5a00';$('vw').style.display=s.vf==s.vf0?'none':'';"
+"for(let i=0;i<4;i++)$('mo'+i).className=s.mi==i?'on':'';"
+"$('gv').textContent=s.lang=='en'?'English':'Tiếng Việt';$('lg').style.display=s.mi==0?'':'none';"
 "$('lv').className=s.lang=='vi'?'on':'';$('le').className=s.lang=='en'?'on':'';"
 "$('t').textContent=s.text;$('w').textContent=s.word;$('m').textContent=s.mode;"
 "$('l').textContent=s.last||'-';$('p').textContent=s.last?s.pct+'%':'';$('n').textContent=s.n;}"
@@ -254,8 +262,9 @@ static bool on_web_cmd(const char *cmd, void *ctx) {
   }
   static const struct { const char *name; io_cmd_t cmd; } MAP[] = {
       {"space", IO_CMD_SPACE}, {"del", IO_CMD_DELETE}, {"ok", IO_CMD_CONFIRM},
-      {"clear", IO_CMD_CLEAR}, {"mode", IO_CMD_MODE},   {"vi", IO_CMD_LANG_VI},
-      {"en", IO_CMD_LANG_EN},
+      {"clear", IO_CMD_CLEAR}, {"vi", IO_CMD_LANG_VI},  {"en", IO_CMD_LANG_EN},
+      {"m_num", IO_CMD_MODE_NUM}, {"m_telex", IO_CMD_MODE_VI_TELEX}, {"m_vi", IO_CMD_MODE_VI},
+      {"m_en", IO_CMD_MODE_EN},
   };
   for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
     if (strcmp(cmd, MAP[i].name) == 0) {
@@ -276,7 +285,7 @@ io_cmd_t app_io_get_cmd(void) {
 
 void app_io_publish(const io_view_t *v) {
   static char t[820], w[210], buf[1200];  // only the application task publishes
-  char m[32], l[32], s[24], g[8];
+  char m[40], l[32], s[24], g[8];
   if (!web_ui_running()) return;
   web_ui_json_str(s, sizeof(s), v->status);
   web_ui_json_str(t, sizeof(t), v->text);
@@ -285,15 +294,42 @@ void app_io_publish(const io_view_t *v) {
   web_ui_json_str(g, sizeof(g), v->lang);
   web_ui_json_str(l, sizeof(l), v->last);
   int len = snprintf(buf, sizeof(buf),
-                     "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"lang\":%s,\"last\":%s,\"pct\":%d,\"n\":%u,"
-                     "\"fps\":%.1f,\"vf\":%d,\"vf0\":%d}",
-                     s, t, w, m, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
+                     "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"mi\":%d,\"lang\":%s,\"last\":%s,\"pct\":%d,"
+                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d}",
+                     s, t, w, m, v->mode_id, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
                      (int)app_camera_get_vflip(), APP_CAMERA_VFLIP);
   if (len < 0 || (size_t)len >= sizeof(buf)) {
     ESP_LOGW(TAG, "web state truncated (len=%d)", len);
     return;
   }
   (void)web_ui_set_state(buf);  // skipped if a request is reading it; the next frame publishes again
+}
+
+/* ================= Display ================= */
+// The TFT shows the same camera frames as the web stream. It is optional: a failure is a warning.
+static void lcd_init(void) {
+#if APP_LCD_ENABLE
+  lcd_view_config_t lc = LCD_VIEW_DEFAULT_CONFIG(image_provider_get_jpeg);
+  lc.panel.pin_sck = APP_LCD_SCK;
+  lc.panel.pin_mosi = APP_LCD_SDA;
+  lc.panel.pin_cs = APP_LCD_CS;
+  lc.panel.pin_dc = APP_LCD_A0;
+  lc.panel.pin_rst = APP_LCD_RST;
+  lc.panel.pin_bl = APP_LCD_LED;
+  lc.panel.pclk_hz = APP_LCD_PCLK_HZ;
+  lc.panel.rotation = APP_LCD_ROTATION;
+  lc.show_fps = APP_LCD_SHOW_FPS;
+  lc.show_roi = APP_LCD_SHOW_ROI;
+  lc.max_fps = APP_LCD_MAX_FPS;
+  esp_err_t err = lcd_view_start(&lc);
+  if (err == ESP_OK) {
+    selftest_report("display", ST_PASS, "ST7735 on SPI (SCK=%d SDA=%d CS=%d A0=%d)%s%s", APP_LCD_SCK,
+                    APP_LCD_SDA, APP_LCD_CS, APP_LCD_A0, APP_LCD_SHOW_FPS ? ", fps shown" : "",
+                    APP_LCD_SHOW_ROI ? ", model box" : "");
+  } else {
+    selftest_report("display", ST_WARN, "%s: no camera view on the display", esp_err_to_name(err));
+  }
+#endif
 }
 
 /* ================= Init ================= */
@@ -306,6 +342,7 @@ esp_err_t app_io_init(void) {
   if (s_cmd_q == NULL) return ESP_ERR_NO_MEM;
 
   KEEP_FIRST(button_init());
+  lcd_init();  // shows "no cam" until the camera starts
 
   if (audio_player_ready()) {
     (void)clips_init();  // not an error: without clips the firmware beeps

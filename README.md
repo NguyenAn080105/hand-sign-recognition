@@ -9,18 +9,27 @@ and a web page that shows the result.
 
 - **Classes:** letters A-Y (no J, Z), digits 0-9, and the control signs `XAC_NHAN` (confirm word),
   `XOA` (delete), `KHOANG_TRANG` (space) and `NONE`.
-- **Three input modes**, switched with the BOOT button: English letters, Vietnamese (Telex), digits.
-  The ambiguous pairs V/2, W/6, O/0 and F/9 are resolved by the current mode.
+- **Four input modes**, chosen with the buttons on the web page (BOOT cycles through them, 1 to 4
+  beeps). Letters and digits never mix: the mode removes the other kind from the model output, so
+  look-alike signs such as V/2 (two fingers), W/6, O/0 and F/9 give the letter or the digit by mode.
+
+  | Mode | Accepts | Text | Voice |
+  |---|---|---|---|
+  | Số | digits | as typed | VIE / ENG buttons |
+  | Tiếng Việt (Telex) | letters, and 5 = dấu nặng (J is a motion sign) | Telex: W -> Ư, AA -> Â, S F R X = tones | Vietnamese, says the effect ("ư", "dấu sắc") |
+  | Tiếng Việt | letters | as typed (W stays W) | Vietnamese ("vê kép") |
+  | Tiếng Anh | letters | as typed | English |
+
 - **Debouncing:** a sign is accepted once the same label is held with confidence >= 60% for >= 1 s.
 - **Vietnamese Telex input** (`app_text.c`): tones with S F R X and digit 5, plus AA/EE/OO, AW/OW/UW, DD.
 - **Speaker feedback:** beeps through a MAX98357A I2S amplifier.
 - **Spoken characters:** every accepted sign is spoken through the MAX98357A from an MP3 clip on
   the on-board microSD card, in Vietnamese (folder `01`) or English (folder `02`, falls back to
-  `01`), chosen with the VIE / ENG switch on the web page (default VIE). Without a card, or for a missing clip, the firmware beeps instead.
+  `01`), by mode (see the table above). Without a card, or for a missing clip, the firmware beeps instead.
   A DFPlayer Mini driver is also available as an alternative player.
 - **Web page:** the board runs its own WiFi network `HandSign-ESP32` (password `handsign123`) and
   serves a page at **http://192.168.4.1** with the system status, the live text and buttons for
-  space, delete, confirm, clear and mode. No router or hotspot is needed.
+  the input mode, space, delete, confirm and clear. No router or hotspot is needed.
 - **Startup self-test** with sound cues: a beep at power-on, every module is checked, then
   "sẵn sàng" when the system is ready (see [Startup](#startup)).
 
@@ -60,7 +69,7 @@ no extra CMake setting. To call it from the application, add `dfplayer` to `PRIV
 - ESP32-S3 with 8 MB flash and octal PSRAM; camera pinout is selected in menuconfig
   (`Application Configuration -> Camera Configuration`, default ESP-S3-EYE).
 - MAX98357A amplifier: BCLK = GPIO42, LRC = GPIO2, DIN = GPIO41 (see `app/inc/app_io.h`).
-- BOOT button (GPIO0) switches the input mode.
+- BOOT button (GPIO0) cycles the input mode (Số -> Telex -> Tiếng Việt -> Tiếng Anh).
 - DFPlayer Mini with a 3 W speaker on `SPK_1`/`SPK_2`:
 
   | DFPlayer | ESP32-S3 (default) | Note |
@@ -282,8 +291,10 @@ The page shows:
 - **Lật dọc** (experiment): turns the sensor's vertical flip on/off at once, for the video and the
   model input alike. The button turns orange with a warning when it differs from the boot default
   `APP_CAMERA_VFLIP` (see [Camera](#camera)); it is not saved, a reboot restores the default.
-- **VIE / ENG**: speech language. The board says "sẵn sàng" / "ready" in the new language.
-- the state, the text being typed, the mode, the sign seen now, and the command buttons.
+- **Chế độ**: Số / Tiếng Việt (Telex) / Tiếng Việt / Tiếng Anh, the current one highlighted.
+  *Giọng đọc* shows the speech language; in Số mode the **VIE / ENG** buttons choose it (the board
+  says "sẵn sàng" / "ready" in the new language).
+- the state, the text being typed, the sign seen now, and the command buttons.
 
 Up to 4 devices can connect at the same time. To also join an existing WiFi later (AP+STA), only
 `components/wifi_link/wifi_link.c` changes; see the note in `wifi_link.h`.

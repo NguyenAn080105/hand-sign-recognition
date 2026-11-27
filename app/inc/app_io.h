@@ -32,15 +32,32 @@ extern "C" {
 #define APP_SD_CMD      38
 #define APP_SD_D0       40
 
+// 1.8" ST7735S TFT: live camera view next to the web stream (values from test/st7735_hw)
+#define APP_LCD_ENABLE    1             // 1: camera on the display, 0: no display
+#define APP_LCD_SHOW_FPS  1             // 1: display frame rate in the top-left corner, 0: picture only
+#define APP_LCD_SHOW_ROI  1             // 1: yellow box of the model input (as on the web page), 0: none
+#define APP_LCD_MAX_FPS   0             // display refresh cap, 0 = every camera frame (decoding uses core 0)
+#define APP_LCD_SCK       21            // module SCK
+#define APP_LCD_SDA       47            // module SDA (MOSI)
+#define APP_LCD_CS        14            // module CS
+#define APP_LCD_A0        1             // module A0 (D/C)
+#define APP_LCD_RST       -1            // module RESET, -1 = tied to 3.3V
+#define APP_LCD_LED       -1            // module LED, -1 = tied to 3.3V
+#define APP_LCD_PCLK_HZ   (26667 * 1000)  // SPI clock
+#define APP_LCD_ROTATION  1             // 1/3 landscape 160x128, 0/2 portrait
+
 typedef enum {
   IO_CMD_NONE = 0,
   IO_CMD_SPACE,     // web button: space
   IO_CMD_DELETE,    // delete one character
   IO_CMD_CONFIRM,   // confirm word
   IO_CMD_CLEAR,     // clear all
-  IO_CMD_MODE,      // switch mode
-  IO_CMD_LANG_VI,   // speak the clips in Vietnamese (folder 01)
-  IO_CMD_LANG_EN,   // speak the clips in English (folder 02)
+  IO_CMD_MODE_NUM,       // input mode buttons (text_mode_t): digits
+  IO_CMD_MODE_VI_TELEX,  // Vietnamese, Telex
+  IO_CMD_MODE_VI,        // Vietnamese letters as-is
+  IO_CMD_MODE_EN,        // English letters
+  IO_CMD_LANG_VI,   // number mode: speak the digits in Vietnamese (folder 01)
+  IO_CMD_LANG_EN,   // number mode: speak the digits in English (folder 02)
 } io_cmd_t;
 
 typedef enum {
@@ -78,7 +95,8 @@ typedef struct {
   const char *text;     // committed text (UTF-8)
   const char *word;     // word being typed
   const char *mode;     // input mode name
-  const char *lang;     // speech language: "vi" or "en"
+  int mode_id;          // input mode (text_mode_t), selects the web button
+  const char *lang;     // speech language now: "vi" or "en"
   const char *last;     // label seen in the last frame, "" for none
   int last_pct;
   unsigned accepted;

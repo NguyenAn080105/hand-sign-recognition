@@ -22,7 +22,7 @@ typedef struct { char base; unsigned char mod; } unit_t;
 static char s_text[MAX_TEXT];
 static char s_keys[MAX_KEYS + 1];
 static int s_nkeys = 0;
-static text_mode_t s_mode = TEXT_MODE_VI;
+static text_mode_t s_mode = TEXT_MODE_VI_TELEX;
 
 /* rows: A Ă Â E Ê I O Ô Ơ U Ư Y; columns: no tone, acute, grave, hook, tilde, dot-below */
 static const char *const VOWEL[12][6] = {
@@ -129,7 +129,7 @@ static void append(char *out, size_t n, const char *s) {
 
 static void render_word(char *out, size_t n) {
   out[0] = 0;
-  if (s_mode != TEXT_MODE_VI) {               // English and number modes: keep the keys as typed
+  if (s_mode != TEXT_MODE_VI_TELEX) {         // other modes: keep the keys as typed
     for (int i = 0; i < s_nkeys; i++) { char c[2] = {s_keys[i], 0}; append(out, n, c); }
     return;
   }
@@ -168,16 +168,40 @@ text_mode_t text_get_mode(void) { return s_mode; }
 
 const char *text_mode_name(text_mode_t m) {
   switch (m) {
-    case TEXT_MODE_EN: return "CHU ANH";
-    case TEXT_MODE_VI: return "CHU VIET (TELEX)";
-    case TEXT_MODE_NUM: return "SO";
+    case TEXT_MODE_NUM: return "Số";
+    case TEXT_MODE_VI_TELEX: return "Tiếng Việt (Telex)";
+    case TEXT_MODE_VI: return "Tiếng Việt";
+    case TEXT_MODE_EN: return "Tiếng Anh";
     default: return "?";
   }
 }
 
-void text_key(char k) {
+static text_fx_t mark_fx(unit_t u) {
+  switch (u.mod) {
+    case MOD_BREVE: return TEXT_FX_A_BREVE;
+    case MOD_CIRC: return u.base == 'A' ? TEXT_FX_A_CIRC : (u.base == 'E' ? TEXT_FX_E_CIRC : TEXT_FX_O_CIRC);
+    case MOD_HORN: return u.base == 'O' ? TEXT_FX_O_HORN : TEXT_FX_U_HORN;
+    case MOD_STROKE: return TEXT_FX_D_STROKE;
+  }
+  return TEXT_FX_KEY;
+}
+
+text_fx_t text_key(char k) {
   if (s_nkeys >= MAX_KEYS) { commit_word(); }
   s_keys[s_nkeys++] = k; s_keys[s_nkeys] = 0;
+  if (s_mode != TEXT_MODE_VI_TELEX) return TEXT_FX_KEY;
+
+  // Compare the word without and with the new key to find what the key did
+  unit_t u0[MAX_KEYS], u1[MAX_KEYS];
+  int t0, t1;
+  int n0 = build(s_keys, s_nkeys - 1, u0, &t0);
+  int n1 = build(s_keys, s_nkeys, u1, &t1);
+  if (t1 != t0 && t1 != 0) return (text_fx_t)(TEXT_FX_TONE_SAC + t1 - 1);
+  for (int i = 0; i < n0 && i < n1; i++)
+    if (u1[i].mod != u0[i].mod && u1[i].mod != MOD_NONE) return mark_fx(u1[i]);   // AA -> Â, UW -> Ư, DD -> Đ
+  if (n1 > n0 && u1[n1 - 1].mod != MOD_NONE) return mark_fx(u1[n1 - 1]);         // standalone W -> Ư
+  if (k == '5') return TEXT_FX_TONE_NANG;                                         // 5 is only the dot-below key
+  return TEXT_FX_KEY;
 }
 
 void text_space(void) {
