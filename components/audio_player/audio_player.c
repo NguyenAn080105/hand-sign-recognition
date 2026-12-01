@@ -39,7 +39,7 @@ static volatile int s_volume;
 static volatile uint16_t s_file_gap = 120;
 static atomic_int s_pending;   /* queued + playing requests */
 static atomic_uint s_ovf;      /* "DMA had no data" events, counted by the I2S ISR */
-static uint32_t s_underruns;   /* such events in the middle of a file */
+static atomic_uint s_underruns;   /* such events in the middle of a file */
 static bool s_file_started;    /* first frame of the current file is queued */
 static unsigned s_ovf_base;    /* s_ovf when the current file's first frame was queued */
 
@@ -134,9 +134,9 @@ static esp_err_t play(const req_t *r)
         /* The DMA still holds the last buffers here, so a dry run counted now happened mid-file */
         unsigned gaps = s_file_started ? atomic_load(&s_ovf) - s_ovf_base : 0;
         if (gaps > 0) {
-            s_underruns += gaps;
+            unsigned total = atomic_fetch_add(&s_underruns, gaps) + gaps;
             ESP_LOGW(TAG, "%s: %u underrun(s), sound stuttered: playback task starved (total %u)",
-                     r->path, gaps, (unsigned)s_underruns);
+                     r->path, gaps, total);
         }
         TRY(err);
         return silence(s_file_gap);
@@ -278,7 +278,7 @@ void audio_player_set_file_gap(uint16_t ms) { s_file_gap = ms; }
 
 void audio_player_set_volume(int pct) { s_volume = pct < 1 ? 1 : (pct > 100 ? 100 : pct); }
 
-uint32_t audio_player_underruns(void) { return s_underruns; }
+uint32_t audio_player_underruns(void) { return (uint32_t)atomic_load(&s_underruns); }
 
 esp_err_t audio_player_wait_idle(uint32_t timeout_ms)
 {

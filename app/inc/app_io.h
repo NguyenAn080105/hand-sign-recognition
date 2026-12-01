@@ -67,7 +67,7 @@ typedef enum {
   SND_SPACE,
   SND_DELETE,
   SND_CONFIRM,
-  SND_MODE,           // arg = number of beeps (1, 2, 3 by mode)
+  SND_MODE,           // arg = number of beeps (1..4 by mode)
   SND_CLIENT_JOIN,    // a phone joined the board's WiFi
   SND_CLIENT_LEAVE,
 } io_sound_t;

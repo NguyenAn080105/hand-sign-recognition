@@ -175,6 +175,7 @@ audio_track_t track_for_key(char k, text_fx_t fx) {
       AUDIO_A_BREVE,   AUDIO_A_CIRC,   AUDIO_E_CIRC,     AUDIO_O_CIRC,   AUDIO_O_HORN,   AUDIO_U_HORN,
       AUDIO_D_STROKE,
   };
+  if (fx == TEXT_FX_IGNORED) return AUDIO_NONE;
   if (fx != TEXT_FX_KEY && (unsigned)fx < sizeof(FX_TRACK) / sizeof(FX_TRACK[0])) return FX_TRACK[fx];
   return audio_track_from_char(k);
 }
@@ -438,7 +439,7 @@ void become_ready() {
   say_or_beep(AUDIO_SYS_READY, SND_READY);  // "sẵn sàng"
   ESP_LOGI(TAG, "===== SYSTEM READY (%d warnings) ===== web page: http://%s  wifi: %s / %s",
            selftest_count(ST_WARN), APP_AP_IP, APP_AP_SSID, APP_AP_PASS);
-  ESP_LOGI(TAG, "BOOT button switches mode (1 beep EN, 2 beeps VI Telex, 3 beeps NUM), mode=%s",
+  ESP_LOGI(TAG, "BOOT button switches mode (1 beep NUM, 2 TELEX, 3 VI, 4 EN), mode=%s",
            mode_tag(text_get_mode()));
   publish("", 0);
 }

@@ -46,7 +46,7 @@ static void send_cmd(uint8_t cmd, uint16_t param)
 static bool read_frame(uint8_t f[10], TickType_t deadline)
 {
     int n = 0;
-    while (xTaskGetTickCount() < deadline) {
+    while ((int32_t)(deadline - xTaskGetTickCount()) > 0) {
         uint8_t b;
         if (uart_read_bytes(s_cfg.uart_num, &b, 1, pdMS_TO_TICKS(10)) != 1) continue;
         if (n == 0 && b != 0x7E) continue;            /* đồng bộ theo byte đầu khung */
@@ -148,6 +148,7 @@ esp_err_t dfplayer_init(const dfplayer_config_t *cfg)
 
 esp_err_t dfplayer_say(audio_track_t track)
 {
+    if (!s_q) return ESP_ERR_INVALID_STATE;
     if (track <= AUDIO_NONE || track >= 256) return ESP_ERR_INVALID_ARG;
     job_t j = { .folder = s_folder, .track = (uint8_t)track };
     return xQueueSend(s_q, &j, pdMS_TO_TICKS(10)) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
@@ -163,6 +164,7 @@ void dfplayer_set_folder(uint8_t folder) { s_folder = folder; }
 
 esp_err_t dfplayer_set_volume(uint8_t volume)
 {
+    if (!s_lock) return ESP_ERR_INVALID_STATE;
     if (volume > 30) volume = 30;
     send_cmd(CMD_VOLUME, volume);
     return ESP_OK;
@@ -170,6 +172,7 @@ esp_err_t dfplayer_set_volume(uint8_t volume)
 
 void dfplayer_flush(void)
 {
+    if (!s_q || !s_lock) return;
     xQueueReset(s_q);
     send_cmd(CMD_STOP, 0);
 }

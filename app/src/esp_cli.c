@@ -163,6 +163,6 @@ esp_err_t esp_cli_start(void)
 #endif
     ESP_RETURN_ON_ERROR(esp_console_start_repl(repl), TAG, "failed to start console REPL");
     cli_started = true;
-    ESP_LOGI(TAG, "console started: commands help, mem-dump, task-dump, cpu-dump");
+    ESP_LOGI(TAG, "console started: commands help, selftest, mem-dump, task-dump, cpu-dump");
     return ESP_OK;
 }

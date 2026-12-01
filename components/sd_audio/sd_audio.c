@@ -101,8 +101,13 @@ esp_err_t sd_audio_find(uint8_t folder, uint16_t track, char *path, size_t len)
         if (e->d_type == DT_DIR || e->d_name[0] == '.' || !is_audio_name(e->d_name)) continue;
         /* "001_A.mp3" or "001.mp3": three digits, then a non-digit */
         if (strncmp(e->d_name, prefix, 3) == 0 && !isdigit((unsigned char)e->d_name[3])) {
-            snprintf(path, len, "%s/%s", dir_path, e->d_name);
-            err = ESP_OK;
+            int n = snprintf(path, len, "%s/%s", dir_path, e->d_name);
+            if (n < 0 || (size_t)n >= len) {
+                ESP_LOGW(TAG, "clip path too long for buffer (%u bytes): %s/%s", (unsigned)len, dir_path, e->d_name);
+                err = ESP_ERR_INVALID_SIZE;
+            } else {
+                err = ESP_OK;
+            }
             break;
         }
     }
@@ -179,6 +184,7 @@ static esp_err_t play_mp3(FILE *f, sd_audio_sink_t sink, void *ctx)
 
         MP3FrameInfo fi;
         MP3GetLastFrameInfo(dec, &fi);
+        if (fi.nChans <= 0 || fi.outputSamps <= 0 || fi.samprate <= 0) continue;
         int samples = fi.outputSamps / fi.nChans;
         if (fi.nChans == 2)                            /* stereo -> mono */
             for (int i = 0; i < samples; i++)
@@ -208,20 +214,21 @@ static esp_err_t play_wav(FILE *f, sd_audio_sink_t sink, void *ctx)
     for (;;) {                                         /* walk the chunks up to "data" */
         uint8_t c[8];
         if (fread(c, 1, 8, f) != 8) return ESP_ERR_INVALID_RESPONSE;
-        uint32_t len = c[4] | (c[5] << 8) | (c[6] << 16) | ((uint32_t)c[7] << 24);
+        uint32_t len = c[4] | ((uint32_t)c[5] << 8) | ((uint32_t)c[6] << 16) | ((uint32_t)c[7] << 24);
+        if (len > 0x7FFFFFFEu) return ESP_ERR_INVALID_RESPONSE;
         if (!memcmp(c, "fmt ", 4)) {
             uint8_t fmt[16];
             if (len < 16 || fread(fmt, 1, 16, f) != 16) return ESP_ERR_INVALID_RESPONSE;
             if ((fmt[0] | (fmt[1] << 8)) != 1) return ESP_ERR_NOT_SUPPORTED;   /* PCM only */
             channels = fmt[2] | (fmt[3] << 8);
-            rate = fmt[4] | (fmt[5] << 8) | (fmt[6] << 16) | (fmt[7] << 24);
+            rate = (int)(fmt[4] | ((uint32_t)fmt[5] << 8) | ((uint32_t)fmt[6] << 16) | ((uint32_t)fmt[7] << 24));
             bits = fmt[14] | (fmt[15] << 8);
-            fseek(f, len - 16 + (len & 1), SEEK_CUR);
+            fseek(f, (long)(len - 16 + (len & 1)), SEEK_CUR);
         } else if (!memcmp(c, "data", 4)) {
             data_len = len;
             break;
         } else {
-            fseek(f, len + (len & 1), SEEK_CUR);
+            fseek(f, (long)(len + (len & 1)), SEEK_CUR);
         }
     }
     if (bits != 16 || channels < 1 || channels > 2 || rate <= 0) return ESP_ERR_NOT_SUPPORTED;

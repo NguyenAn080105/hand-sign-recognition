@@ -17,6 +17,8 @@ limitations under the License.
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "sdkconfig.h"
 /* explicit include: no longer provided transitively by esp32-camera 2.1.x */
 #include "driver/gpio.h"
@@ -30,8 +32,29 @@ static const char *TAG = "camera";
 // Current vertical flip: APP_CAMERA_VFLIP at boot, changed by app_camera_set_vflip() (web button)
 static volatile bool s_vflip = APP_CAMERA_VFLIP;
 
+#if ESP_CAMERA_SUPPORTED
+static StaticSemaphore_t s_cam_mtx_buf;
+static SemaphoreHandle_t s_cam_mtx = NULL;
+static portMUX_TYPE s_cam_init_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void cam_lock(void) {
+  if (s_cam_mtx == NULL) {
+    portENTER_CRITICAL(&s_cam_init_mux);
+    if (s_cam_mtx == NULL) s_cam_mtx = xSemaphoreCreateMutexStatic(&s_cam_mtx_buf);
+    portEXIT_CRITICAL(&s_cam_init_mux);
+  }
+  xSemaphoreTake(s_cam_mtx, portMAX_DELAY);
+}
+
+static void cam_unlock(void) {
+  xSemaphoreGive(s_cam_mtx);
+}
+#endif
+
 esp_err_t app_camera_init(void) {
 #if ESP_CAMERA_SUPPORTED
+  cam_lock();
+  esp_err_t ret = ESP_OK;
 #if CONFIG_CAMERA_MODULE_ESP_EYE || CONFIG_CAMERA_MODULE_ESP32_CAM_BOARD
   /* IO13, IO14 is designed for JTAG by default,
    * to use it as generalized input,
@@ -43,13 +66,13 @@ esp_err_t app_camera_init(void) {
       .intr_type = GPIO_INTR_DISABLE,
   };
   conf.pin_bit_mask = 1ULL << 13;
-  ESP_RETURN_ON_ERROR(gpio_config(&conf), TAG, "gpio_config failed for GPIO13");
+  ESP_GOTO_ON_ERROR(gpio_config(&conf), done, TAG, "gpio_config failed for GPIO13");
   conf.pin_bit_mask = 1ULL << 14;
-  ESP_RETURN_ON_ERROR(gpio_config(&conf), TAG, "gpio_config failed for GPIO14");
+  ESP_GOTO_ON_ERROR(gpio_config(&conf), done, TAG, "gpio_config failed for GPIO14");
 #endif // CONFIG_CAMERA_MODULE_ESP_EYE || CONFIG_CAMERA_MODULE_ESP32_CAM_BOARD
 
 #if (CONFIG_TFLITE_USE_BSP)
-  ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "bsp_i2c_init failed");
+  ESP_GOTO_ON_ERROR(bsp_i2c_init(), done, TAG, "bsp_i2c_init failed");
   camera_config_t config = BSP_CAMERA_DEFAULT_CONFIG;
 
 #else // CONFIG_TFLITE_USE_BSP
@@ -83,17 +106,18 @@ esp_err_t app_camera_init(void) {
   config.pixel_format = CAMERA_PIXEL_FORMAT;
   config.frame_size = CAMERA_FRAME_SIZE;
 
-  esp_err_t err = esp_camera_init(&config);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "esp_camera_init failed: %s (check camera wiring and power)", esp_err_to_name(err));
-    return err;
+  ret = esp_camera_init(&config);
+  if (ret != ESP_OK) {
+    ESP_LOGE(TAG, "esp_camera_init failed: %s (check camera wiring and power)", esp_err_to_name(ret));
+    goto done;
   }
 
   sensor_t *s = esp_camera_sensor_get();
   if (s == NULL) {
     ESP_LOGE(TAG, "sensor handle unavailable after init");
     esp_camera_deinit();
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto done;
   }
   if (s->set_vflip(s, s_vflip) != 0 || s->set_hmirror(s, APP_CAMERA_HMIRROR) != 0) {
     ESP_LOGW(TAG, "setting the orientation failed: frames may be upside down");
@@ -110,7 +134,10 @@ esp_err_t app_camera_init(void) {
   ESP_LOGI(TAG, "camera initialized: sensor_pid=0x%04x, JPEG %dx%d q=%d, xclk=%d Hz, vflip=%d hmirror=%d",
            (unsigned)s->id.PID, resolution[CAMERA_FRAME_SIZE].width, resolution[CAMERA_FRAME_SIZE].height,
            CAMERA_JPEG_QUALITY, XCLK_FREQ_HZ, (int)s_vflip, APP_CAMERA_HMIRROR);
-  return ESP_OK;
+
+done:
+  cam_unlock();
+  return ret;
 
 #else
   ESP_LOGE(TAG, "camera is not supported on this target");
@@ -120,7 +147,9 @@ esp_err_t app_camera_init(void) {
 
 esp_err_t app_camera_deinit(void) {
 #if ESP_CAMERA_SUPPORTED
+  cam_lock();
   esp_err_t err = esp_camera_deinit();
+  cam_unlock();
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "esp_camera_deinit failed: %s", esp_err_to_name(err));
     return err;
@@ -134,13 +163,19 @@ esp_err_t app_camera_deinit(void) {
 
 esp_err_t app_camera_set_vflip(bool on) {
 #if ESP_CAMERA_SUPPORTED
+  cam_lock();
   sensor_t *s = esp_camera_sensor_get();
-  if (s == NULL) return ESP_ERR_INVALID_STATE;
+  if (s == NULL) {
+    cam_unlock();
+    return ESP_ERR_INVALID_STATE;
+  }
   if (s->set_vflip(s, on) != 0) {
+    cam_unlock();
     ESP_LOGW(TAG, "set_vflip(%d) failed", (int)on);
     return ESP_FAIL;
   }
   s_vflip = on;
+  cam_unlock();
   ESP_LOGW(TAG, "vertical flip set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_VFLIP,
            on == APP_CAMERA_VFLIP ? "" : ": the model input now differs from the default orientation");
   return ESP_OK;

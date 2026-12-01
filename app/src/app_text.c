@@ -187,7 +187,7 @@ static text_fx_t mark_fx(unit_t u) {
 }
 
 text_fx_t text_key(char k) {
-  if (s_nkeys >= MAX_KEYS) { commit_word(); }
+  if (s_nkeys >= MAX_KEYS) { text_space(); }
   s_keys[s_nkeys++] = k; s_keys[s_nkeys] = 0;
   if (s_mode != TEXT_MODE_VI_TELEX) return TEXT_FX_KEY;
 
@@ -200,7 +200,11 @@ text_fx_t text_key(char k) {
   for (int i = 0; i < n0 && i < n1; i++)
     if (u1[i].mod != u0[i].mod && u1[i].mod != MOD_NONE) return mark_fx(u1[i]);   // AA -> Â, UW -> Ư, DD -> Đ
   if (n1 > n0 && u1[n1 - 1].mod != MOD_NONE) return mark_fx(u1[n1 - 1]);         // standalone W -> Ư
-  if (k == '5') return TEXT_FX_TONE_NANG;                                         // 5 is only the dot-below key
+  if (k == '5') {
+    if (t0 == 5 && t1 == 0) return TEXT_FX_IGNORED;  // second '5' removed the dot-below tone
+    s_keys[--s_nkeys] = 0;                           // no vowel yet: drop ghost '5' so DELETE works cleanly
+    return TEXT_FX_IGNORED;
+  }
   return TEXT_FX_KEY;
 }
 

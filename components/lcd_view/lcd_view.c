@@ -279,18 +279,30 @@ esp_err_t lcd_view_start(const lcd_view_config_t *cfg)
         ESP_RETURN_ON_FALSE(s_strip[i], ESP_ERR_NO_MEM, TAG, "no DMA memory for the strips");
         s_ticket[i] = 0;
     }
-    ESP_RETURN_ON_ERROR(st7735_init(&s_cfg.panel, &s_lcd), TAG, "panel init");
+    esp_err_t err = st7735_init(&s_cfg.panel, &s_lcd);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "panel init failed: %s", esp_err_to_name(err));
+        goto fail;
+    }
     if (xTaskCreatePinnedToCore(view_task, "lcd_view", s_cfg.task_stack, NULL, s_cfg.task_priority, NULL,
                                 s_cfg.task_core) != pdPASS) {
         st7735_deinit(s_lcd);
         s_lcd = NULL;
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto fail;
     }
     s_running = true;
     ESP_LOGI(TAG, "display task on core %d, priority %d, cap %u fps (0 = camera rate), fps %s, model box %s",
              s_cfg.task_core, s_cfg.task_priority, s_cfg.max_fps, s_cfg.show_fps ? "on" : "off",
              s_cfg.show_roi ? "on" : "off");
     return ESP_OK;
+
+fail:
+    for (int i = 0; i < 2; i++) {
+        heap_caps_free(s_strip[i]);
+        s_strip[i] = NULL;
+    }
+    return err;
 }
 
 bool lcd_view_running(void) { return s_running; }

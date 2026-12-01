@@ -54,7 +54,7 @@ limitations under the License.
  * FRAMESIZE_SXGA,     // 1280x1024
  * FRAMESIZE_UXGA,     // 1600x1200
  */
-// QVGA, exactly like the dataset tool (D:\CameraWebServer, CAPTURE_FRAME_SIZE): the model gets the
+// QVGA, exactly like the dataset capture tool (CAPTURE_FRAME_SIZE): the model gets the
 // same sensor scaling and JPEG compression it was trained on. image_provider decodes it at full
 // size (it would use 1/2, 1/4 or 1/8 for a larger 4:3 size, keeping >= 320x240).
 #define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // 320x240

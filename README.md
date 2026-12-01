@@ -70,7 +70,17 @@ no extra CMake setting. To call it from the application, add `dfplayer` to `PRIV
   (`Application Configuration -> Camera Configuration`, default ESP-S3-EYE).
 - MAX98357A amplifier: BCLK = GPIO42, LRC = GPIO2, DIN = GPIO41 (see `app/inc/app_io.h`).
 - BOOT button (GPIO0) cycles the input mode (Số -> Telex -> Tiếng Việt -> Tiếng Anh).
-- DFPlayer Mini with a 3 W speaker on `SPK_1`/`SPK_2`:
+- 1.8" ST7735S TFT display (SPI2, optional live camera view, configured via `APP_LCD_*` in `app/inc/app_io.h`, hardware test in `test/st7735_hw`):
+
+  | ST7735S | ESP32-S3 (default) | Note |
+  |---|---|---|
+  | SCK | GPIO21 | SPI2 clock (`APP_LCD_SCK`) |
+  | SDA (MOSI) | GPIO47 | SPI2 MOSI (`APP_LCD_SDA`) |
+  | CS | GPIO14 | chip select (`APP_LCD_CS`) |
+  | A0 (D/C) | GPIO1 | data/command (`APP_LCD_A0`) |
+  | RESET / LED | 3.3 V | `-1` in config (tied to 3.3 V) |
+
+- DFPlayer Mini (optional alternative player; **shares default GPIO21/47/14 with ST7735S** — reassign pins or set `APP_LCD_ENABLE 0` if using DFPlayer):
 
   | DFPlayer | ESP32-S3 (default) | Note |
   |---|---|---|
@@ -79,7 +89,7 @@ no extra CMake setting. To call it from the application, add `dfplayer` to `PRIV
   | BUSY | GPIO14 | LOW while playing; lets the driver queue clips without cutting them |
   | VCC / GND | 5 V / GND | separate 5 V supply able to deliver a few hundred mA, common GND |
 
-  Pick pins that do not clash with the camera, the octal PSRAM (GPIO33-37) or USB (GPIO19/20).
+  Pick pins that do not clash with the camera, the octal PSRAM (GPIO33-37), ST7735S, or USB (GPIO19/20).
   Do not use GPIO43/44: that is UART0, the log console.
 
 ## Audio for the DFPlayer
@@ -301,7 +311,7 @@ Up to 4 devices can connect at the same time. To also join an existing WiFi late
 
 ## Camera
 
-The firmware captures exactly like the dataset tool (`D:\CameraWebServer`) so the model sees the same
+The firmware captures exactly like the dataset capture tool so the model sees the same
 kind of image it was trained on (`app/inc/app_camera_esp.h`):
 
 | Setting | Value |
@@ -378,9 +388,10 @@ The firmware also starts an ESP-IDF console with the diagnostic commands `selfte
 
 ## Model
 
-`app/inc/model_data.h` is exported from the training notebook (MobileNetV1 0.25, 96x96, int8).
-To use a new model, replace this file; the class count, labels and input quantization are read
-from it.
+`app/inc/model_data.h` is exported from the training notebook (MobileNetV1 0.25, 96x96, int8,
+currently `38cls_96px_1201_095324`: 38 classes, ~322 KB, 98.64% int8 accuracy / 97.85% macro F1
+on the public test set). To use a new model, replace this file; the class count, labels and input
+quantization are read from it.
 
 ## License
 

@@ -156,6 +156,7 @@ void image_provider_deinit(void) {
 float image_provider_fps(void) { return s_fps; }
 
 esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint32_t *seq, uint32_t wait_ms) {
+  if (!buf || !cap || !len || !seq) return ESP_ERR_INVALID_ARG;
   if (s_mtx == NULL || s_frame_evt == NULL) return ESP_ERR_INVALID_STATE;
   const int64_t end = esp_timer_get_time() + (int64_t)wait_ms * 1000;
   for (;;) {

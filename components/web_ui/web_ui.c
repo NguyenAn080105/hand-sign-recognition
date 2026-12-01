@@ -48,7 +48,7 @@ static esp_err_t state_handler(httpd_req_t *req)
 
 static esp_err_t cmd_handler(httpd_req_t *req)
 {
-    char q[48], v[CMD_MAX];
+    char q[48] = "", v[CMD_MAX] = "";
     bool ok = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
               httpd_query_key_value(q, "c", v, sizeof v) == ESP_OK &&
               s_cfg.on_cmd != NULL && s_cfg.on_cmd(v, s_cfg.ctx);
