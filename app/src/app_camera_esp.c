@@ -14,6 +14,7 @@ limitations under the License.
 ==============================================================================*/
 
 #include "app_camera_esp.h"
+#include "app_core.h"
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -177,6 +178,7 @@ esp_err_t app_camera_set_vflip(bool on) {
   }
   s_vflip = on;
   cam_unlock();
+  app_core_notify_input_changed();
   ESP_LOGW(TAG, "vertical flip set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_VFLIP,
            on == APP_CAMERA_VFLIP ? "" : ": the model input now differs from the default orientation");
   return ESP_OK;
@@ -203,6 +205,7 @@ esp_err_t app_camera_set_hmirror(bool on) {
   }
   s_hmirror = on;
   cam_unlock();
+  app_core_notify_input_changed();
   ESP_LOGW(TAG, "horizontal mirror set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_HMIRROR,
            on == APP_CAMERA_HMIRROR ? "" : ": the model input now differs from the default orientation");
   return ESP_OK;

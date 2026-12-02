@@ -17,6 +17,10 @@ esp_err_t app_init(void);
 // Call repeatedly from the application task.
 void app_loop(void);
 
+// Signals the inference loop that input mode or camera orientation changed, resetting the
+// temporal sign filter on the next iteration (safe to call from any task).
+void app_core_notify_input_changed(void);
+
 #ifdef __cplusplus
 }
 #endif

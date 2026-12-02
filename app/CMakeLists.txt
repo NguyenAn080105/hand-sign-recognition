@@ -10,6 +10,7 @@ idf_component_register(
     SRCS
         "src/main.cc"
         "src/app_core.cc"
+        "src/sign_filter.c"
         "src/image_provider.c"
         "src/app_text.c"
         "src/app_io.c"

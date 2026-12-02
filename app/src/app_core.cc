@@ -18,6 +18,7 @@
  */
 #include "app_core.h"
 
+#include <atomic>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,6 +36,7 @@
 #include "audio_tracks.h"
 #include "image_provider.h"
 #include "model_data.h"
+#include "sign_filter.h"
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
@@ -47,10 +49,6 @@ constexpr size_t TENSOR_ARENA_BYTES = 600 * 1024;  // allocated in PSRAM
 constexpr size_t WORD_BUF_BYTES = 100;
 constexpr int NUM_PAIRS = 4;
 constexpr int MAX_OPS = 20;
-
-// A sign is accepted once the same label is held with confidence >= 60% for >= 1 s
-constexpr int CONF_MIN_PCT = 60;
-constexpr int64_t HOLD_US = 1000 * 1000;
 
 constexpr int64_t STATUS_PERIOD_US = 15 * 1000 * 1000;  // link and heap status interval
 constexpr TickType_t RETRY_DELAY_TICKS = pdMS_TO_TICKS(100);
@@ -74,9 +72,9 @@ uint8_t *s_arena = nullptr;
 uint8_t *s_gray = nullptr;  // grayscale frame, MODEL_IMG x MODEL_IMG
 int8_t s_qlut[256];         // pixel -> int8 quantization lookup table
 
-int s_hold_cls = -1;
-int64_t s_hold_start = 0;
-bool s_hold_done = false;
+sign_filter_t s_filt;
+float s_last_mass = 1.0f;
+std::atomic<bool> s_input_changed{false};
 
 // Indices of the special classes (looked up by label, -1 if the model lacks them)
 int s_idx_none = -1, s_idx_ok = -1, s_idx_del = -1, s_idx_space = -1;
@@ -150,12 +148,21 @@ void build_tables() {
     s_allowed[TEXT_MODE_VI][c] = other || is_letter(c);
     s_allowed[TEXT_MODE_EN][c] = other || is_letter(c);
   }
+  uint64_t cmd_mask = 0;
+  if (s_idx_ok >= 0 && s_idx_ok < 64) cmd_mask |= (1ULL << (unsigned)s_idx_ok);
+  if (s_idx_space >= 0 && s_idx_space < 64) cmd_mask |= (1ULL << (unsigned)s_idx_space);
+  if (s_idx_del >= 0 && s_idx_del < 64) cmd_mask |= (1ULL << (unsigned)s_idx_del);
+  sign_filter_cfg_t fcfg;
+  sign_filter_default_cfg(&fcfg);
+  if (!sign_filter_init(&s_filt, &fcfg, MODEL_NUM_CLASSES, s_idx_none, cmd_mask)) {
+    ESP_LOGE(TAG, "sign_filter_init failed for %d classes", MODEL_NUM_CLASSES);
+  }
   ESP_LOGI(TAG, "label tables built: none=%d confirm=%d delete=%d space=%d",
            s_idx_none, s_idx_ok, s_idx_del, s_idx_space);
 }
 
 // Merge the probabilities of ambiguous pairs into the letter (text modes) or the digit
-// (number mode), then zero the classes that are not allowed in this mode
+// (number mode), then zero the classes that are not allowed in this mode and gate-renormalize
 void apply_mode(text_mode_t m) {
   for (int i = 0; i < NUM_PAIRS; i++) {
     int L = s_pair_idx[i][0], D = s_pair_idx[i][1];
@@ -165,6 +172,7 @@ void apply_mode(text_mode_t m) {
   }
   for (int c = 0; c < MODEL_NUM_CLASSES; c++)
     if (!s_allowed[m][c]) s_prob[c] = 0;
+  s_last_mass = sign_filter_renorm(s_prob, MODEL_NUM_CLASSES, 0.5f);
 }
 
 // Clip for an accepted sign that was typed: what the key did in Telex (W -> "ư", S -> "dấu sắc",
@@ -212,8 +220,7 @@ void log_text(const char *event) {
 // Switches the input mode (web buttons or BOOT); a sign being held starts over in the new mode
 void set_mode(text_mode_t m) {
   text_set_mode(m);
-  s_hold_cls = -1;
-  s_hold_done = false;
+  app_core_notify_input_changed();
   app_io_sound(SND_MODE, (int)m + 1);  // 1..4 beeps: Số, Telex, Tiếng Việt, Tiếng Anh
   log_text("mode changed");
 }
@@ -434,8 +441,7 @@ esp_err_t check_camera(bool reinit) {
 // Every check passed: start recognition and tell the user.
 void become_ready() {
   s_state = SYS_READY;
-  s_hold_cls = -1;
-  s_hold_done = false;
+  app_core_notify_input_changed();
   say_or_beep(AUDIO_SYS_READY, SND_READY);  // "sẵn sàng"
   ESP_LOGI(TAG, "===== SYSTEM READY (%d warnings) ===== web page: http://%s  wifi: %s / %s",
            selftest_count(ST_WARN), APP_AP_IP, APP_AP_SSID, APP_AP_PASS);
@@ -445,6 +451,10 @@ void become_ready() {
 }
 
 }  // namespace
+
+extern "C" void app_core_notify_input_changed(void) {
+  s_input_changed.store(true, std::memory_order_release);
+}
 
 esp_err_t app_init(void) {
   ESP_LOGI(TAG, "===== SELF-TEST =====");
@@ -508,6 +518,10 @@ void app_loop(void) {
 
   for (io_cmd_t c; (c = app_io_get_cmd()) != IO_CMD_NONE;) do_command(c);  // commands from the web page
   if (app_io_button_pressed()) next_mode();
+  if (s_input_changed.exchange(false, std::memory_order_acq_rel)) {
+    sign_filter_reset(&s_filt);
+    ESP_LOGI(TAG, "FILT ev=RST");
+  }
 
   const int64_t t0 = esp_timer_get_time();
   if (image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray) != ESP_OK) {
@@ -546,17 +560,19 @@ void app_loop(void) {
            mode_tag(text_get_mode()), MODEL_LABELS[c1], p1, MODEL_LABELS[c2], p2, (int)((t1 - t0) / 1000),
            (int)((t2 - t1) / 1000));
 
-  // Debounce: accept a sign once the same label is held with enough confidence for >= 1 s.
-  // To type the same letter twice (e.g. AA for Â), lower the hand (NONE) or change sign in between.
-  if (p1 >= CONF_MIN_PCT && c1 != s_idx_none && c1 == s_hold_cls) {
-    if (!s_hold_done && t2 - s_hold_start >= HOLD_US) {
-      s_hold_done = true;
-      on_accept(c1);
+  // Temporal filter: EMA smoothing + hysteresis + grace frames + command-class gating.
+  sf_status_t st;
+  const sf_event_t ev = sign_filter_update(&s_filt, s_prob, t2, &st);
+  if (ev != SF_EV_NONE) {
+    const char *ev_str = (ev == SF_EV_HOLDING) ? "HOLD" : (ev == SF_EV_ACCEPT ? "ACC" : "REL");
+    const char *lbl = (st.cls >= 0 && st.cls < MODEL_NUM_CLASSES) ? MODEL_LABELS[st.cls] : "-";
+    const int mass_pct = (int)lroundf(s_last_mass * 100.0f);
+    ESP_LOGI(TAG, "FILT ev=%s c=%s p1=%u p2=%u held=%u miss=%u m=%d",
+             ev_str, lbl, (unsigned)st.p1_pct, (unsigned)st.p2_pct,
+             (unsigned)(st.held_us / 1000U), (unsigned)st.miss, mass_pct);
+    if (ev == SF_EV_ACCEPT) {
+      on_accept(st.cls);
     }
-  } else {
-    s_hold_cls = (p1 >= CONF_MIN_PCT && c1 != s_idx_none) ? c1 : -1;
-    s_hold_start = t2;
-    s_hold_done = false;
   }
 
   publish(c1 == s_idx_none ? "" : MODEL_LABELS[c1], p1);
