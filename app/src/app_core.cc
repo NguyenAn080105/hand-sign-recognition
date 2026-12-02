@@ -541,6 +541,7 @@ void app_loop(void) {
     if (cam_changed) publish("", 0);
   }
   if (s_state == SYS_FAULT) {
+    publish("", 0);  // periodically refresh /state (e.g. if an orientation update hit a busy mutex)
     vTaskDelay(pdMS_TO_TICKS(1000));
     return;
   }
