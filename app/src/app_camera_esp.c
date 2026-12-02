@@ -29,8 +29,9 @@ limitations under the License.
 
 static const char *TAG = "camera";
 
-// Current vertical flip: APP_CAMERA_VFLIP at boot, changed by app_camera_set_vflip() (web button)
+// Current orientation: APP_CAMERA_VFLIP/HMIRROR at boot, changeable from the web page
 static volatile bool s_vflip = APP_CAMERA_VFLIP;
+static volatile bool s_hmirror = APP_CAMERA_HMIRROR;
 
 #if ESP_CAMERA_SUPPORTED
 static StaticSemaphore_t s_cam_mtx_buf;
@@ -119,7 +120,7 @@ esp_err_t app_camera_init(void) {
     ret = ESP_FAIL;
     goto done;
   }
-  if (s->set_vflip(s, s_vflip) != 0 || s->set_hmirror(s, APP_CAMERA_HMIRROR) != 0) {
+  if (s->set_vflip(s, s_vflip) != 0 || s->set_hmirror(s, s_hmirror) != 0) {
     ESP_LOGW(TAG, "setting the orientation failed: frames may be upside down");
   }
   if (s->id.PID == OV3660_PID) {
@@ -133,7 +134,7 @@ esp_err_t app_camera_init(void) {
 
   ESP_LOGI(TAG, "camera initialized: sensor_pid=0x%04x, JPEG %dx%d q=%d, xclk=%d Hz, vflip=%d hmirror=%d",
            (unsigned)s->id.PID, resolution[CAMERA_FRAME_SIZE].width, resolution[CAMERA_FRAME_SIZE].height,
-           CAMERA_JPEG_QUALITY, XCLK_FREQ_HZ, (int)s_vflip, APP_CAMERA_HMIRROR);
+           CAMERA_JPEG_QUALITY, XCLK_FREQ_HZ, (int)s_vflip, (int)s_hmirror);
 
 done:
   cam_unlock();
@@ -186,3 +187,29 @@ esp_err_t app_camera_set_vflip(bool on) {
 }
 
 bool app_camera_get_vflip(void) { return s_vflip; }
+
+esp_err_t app_camera_set_hmirror(bool on) {
+#if ESP_CAMERA_SUPPORTED
+  cam_lock();
+  sensor_t *s = esp_camera_sensor_get();
+  if (s == NULL) {
+    cam_unlock();
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (s->set_hmirror(s, on) != 0) {
+    cam_unlock();
+    ESP_LOGW(TAG, "set_hmirror(%d) failed", (int)on);
+    return ESP_FAIL;
+  }
+  s_hmirror = on;
+  cam_unlock();
+  ESP_LOGW(TAG, "horizontal mirror set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_HMIRROR,
+           on == APP_CAMERA_HMIRROR ? "" : ": the model input now differs from the default orientation");
+  return ESP_OK;
+#else
+  (void)on;
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+bool app_camera_get_hmirror(void) { return s_hmirror; }

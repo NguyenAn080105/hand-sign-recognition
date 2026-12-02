@@ -212,6 +212,7 @@ static const char PAGE[] =
 "<div class=\"cap\">Model thấy (96×96)</div></div></div>"
 "<div class=\"row\"><button class=\"sm\" id=\"cb\" onclick=\"cam()\">Tắt camera</button>"
 "<button class=\"sm\" id=\"vb\" onclick=\"vf()\">Lật dọc: -</button>"
+"<button class=\"sm\" id=\"hb\" onclick=\"hm()\">Lật ngang: -</button>"
 "<span class=\"cap\">Camera: <b id=\"f\">-</b> khung/giây</span></div>"
 "<div class=\"cap\" id=\"vw\" style=\"display:none;color:#ffd166\">⚠ Thử nghiệm: hướng ảnh khác mặc định "
 "(giống lúc chụp dataset), model có thể nhận sai. Khởi động lại board sẽ về mặc định.</div>"
@@ -227,12 +228,16 @@ static const char PAGE[] =
 "const $=i=>document.getElementById(i);"
 "const ST={ready:['Sẵn sàng','ok'],boot:['Đang khởi động...','wait'],camera:['Đang chờ camera...','wait'],fault:['Lỗi: model không chạy','err']};"
 "function c(x){fetch('/cmd?c='+x)}"
-"let VF=null;function vf(){if(VF!==null)c(VF?'vflip_off':'vflip_on')}"
+"let VF=null,HM=null;function vf(){if(VF!==null)c(VF?'vflip_off':'vflip_on')}"
+"function hm(){if(HM!==null)c(HM?'hmirror_off':'hmirror_on')}"
 "async function u(){try{const r=await fetch('/state');const s=await r.json();"
 "const st=ST[s.st]||[s.st||'-',''];$('s').textContent=st[0];$('s').className=st[1];"
 "$('f').textContent=s.fps;"
 "VF=!!s.vf;$('vb').textContent='Lật dọc: '+(VF?'BẬT':'TẮT')+(s.vf==s.vf0?' (mặc định)':'');"
-"$('vb').style.background=s.vf==s.vf0?'':'#8a5a00';$('vw').style.display=s.vf==s.vf0?'none':'';"
+"$('vb').style.background=s.vf==s.vf0?'':'#8a5a00';"
+"HM=!!s.hm;$('hb').textContent='Lật ngang: '+(HM?'BẬT':'TẮT')+(s.hm==s.hm0?' (mặc định)':'');"
+"$('hb').style.background=s.hm==s.hm0?'':'#8a5a00';"
+"$('vw').style.display=(s.vf==s.vf0&&s.hm==s.hm0)?'none':'';"
 "for(let i=0;i<4;i++)$('mo'+i).className=s.mi==i?'on':'';"
 "$('gv').textContent=s.lang=='en'?'English':'Tiếng Việt';$('lg').style.display=s.mi==0?'':'none';"
 "$('lv').className=s.lang=='vi'?'on':'';$('le').className=s.lang=='en'?'on':'';"
@@ -256,9 +261,12 @@ static const char PAGE[] =
 
 static bool on_web_cmd(const char *cmd, void *ctx) {
   (void)ctx;
-  // Experiment button: flips the sensor at once (a short SCCB write), video and model input alike
+  // Experiment buttons: flip/mirror the sensor at once (a short SCCB write), video and model input alike
   if (strcmp(cmd, "vflip_on") == 0 || strcmp(cmd, "vflip_off") == 0) {
     return app_camera_set_vflip(cmd[6] == 'o' && cmd[7] == 'n') == ESP_OK;
+  }
+  if (strcmp(cmd, "hmirror_on") == 0 || strcmp(cmd, "hmirror_off") == 0) {
+    return app_camera_set_hmirror(cmd[8] == 'o' && cmd[9] == 'n') == ESP_OK;
   }
   static const struct { const char *name; io_cmd_t cmd; } MAP[] = {
       {"space", IO_CMD_SPACE}, {"del", IO_CMD_DELETE}, {"ok", IO_CMD_CONFIRM},
@@ -295,9 +303,9 @@ void app_io_publish(const io_view_t *v) {
   web_ui_json_str(l, sizeof(l), v->last);
   int len = snprintf(buf, sizeof(buf),
                      "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"mi\":%d,\"lang\":%s,\"last\":%s,\"pct\":%d,"
-                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d}",
+                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d}",
                      s, t, w, m, v->mode_id, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
-                     (int)app_camera_get_vflip(), APP_CAMERA_VFLIP);
+                     (int)app_camera_get_vflip(), APP_CAMERA_VFLIP, (int)app_camera_get_hmirror(), APP_CAMERA_HMIRROR);
   if (len < 0 || (size_t)len >= sizeof(buf)) {
     ESP_LOGW(TAG, "web state truncated (len=%d)", len);
     return;

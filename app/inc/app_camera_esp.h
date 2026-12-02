@@ -246,12 +246,12 @@ limitations under the License.
 
 #define XCLK_FREQ_HZ 20000000  // as in the dataset tool (lower clocks give fewer frames per second)
 
-// Orientation at boot, identical to what the dataset was captured with: on the dataset tool's page
-// "Lật dọc" was off and "Lật ngang (gương)" was on (vflip 0, hmirror 1). The model only works in
-// the orientation it was trained with. The web page has a "Lật dọc" button for experiments
-// (app_camera_set_vflip): it is not saved, every boot starts again from APP_CAMERA_VFLIP.
-#define APP_CAMERA_VFLIP   0
-#define APP_CAMERA_HMIRROR 1
+// Orientation at boot, identical to what the dataset was captured with (SignCapture_CE340_Final):
+// "Lật dọc" was on and "Lật ngang (gương)" was off (vflip 1, hmirror 0). The model only works in
+// the orientation it was trained with. The web page has "Lật dọc" and "Lật ngang" buttons for
+// experiments (not saved; every boot starts again from APP_CAMERA_VFLIP / APP_CAMERA_HMIRROR).
+#define APP_CAMERA_VFLIP   1
+#define APP_CAMERA_HMIRROR 0
 
 #ifdef __cplusplus
 extern "C" {
@@ -263,11 +263,13 @@ esp_err_t app_camera_init(void);
 // Releases the camera driver (used before a re-initialization).
 esp_err_t app_camera_deinit(void);
 
-// Experiment only: turns the sensor's vertical flip on or off at run time. It applies to the video
-// and to the model input alike, and is kept across a camera re-initialization (not across a reboot).
+// Experiment only: turns the sensor's vertical flip or horizontal mirror on/off at run time.
+// Applies to video and model input alike, kept across camera re-init (not across reboot).
 // ESP_ERR_INVALID_STATE when the camera is not running.
 esp_err_t app_camera_set_vflip(bool on);
 bool app_camera_get_vflip(void);
+esp_err_t app_camera_set_hmirror(bool on);
+bool app_camera_get_hmirror(void);
 
 #ifdef __cplusplus
 }
