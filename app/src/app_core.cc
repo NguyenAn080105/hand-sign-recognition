@@ -245,20 +245,23 @@ void set_language(bool en) {
   ESP_LOGI(TAG, "number voice: %s", en ? "English (folder 02)" : "Vietnamese (folder 01)");
 }
 
-void do_camera_command(io_cmd_t c) {
+bool do_camera_command(io_cmd_t c) {
   if (c == IO_CMD_VFLIP_ON || c == IO_CMD_VFLIP_OFF) {
     const bool on = (c == IO_CMD_VFLIP_ON);
     if (on != app_camera_get_vflip() && app_camera_set_vflip(on) == ESP_OK) {
       s_skip_frames = 2;
       app_core_notify_input_changed();
+      return true;
     }
   } else if (c == IO_CMD_HMIRROR_ON || c == IO_CMD_HMIRROR_OFF) {
     const bool on = (c == IO_CMD_HMIRROR_ON);
     if (on != app_camera_get_hmirror() && app_camera_set_hmirror(on) == ESP_OK) {
       s_skip_frames = 2;
       app_core_notify_input_changed();
+      return true;
     }
   }
+  return false;
 }
 
 void do_command(io_cmd_t c) {
@@ -531,7 +534,11 @@ esp_err_t app_init(void) {
 void app_loop(void) {
   if (s_state != SYS_READY) {
     // Keep camera orientation controls working even in SYS_FAULT (live preview still runs).
-    for (io_cmd_t c; (c = app_io_get_cmd()) != IO_CMD_NONE;) do_camera_command(c);
+    bool cam_changed = false;
+    for (io_cmd_t c; (c = app_io_get_cmd()) != IO_CMD_NONE;) {
+      if (do_camera_command(c)) cam_changed = true;
+    }
+    if (cam_changed) publish("", 0);
   }
   if (s_state == SYS_FAULT) {
     vTaskDelay(pdMS_TO_TICKS(1000));
