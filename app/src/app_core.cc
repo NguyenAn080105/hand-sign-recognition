@@ -245,6 +245,22 @@ void set_language(bool en) {
   ESP_LOGI(TAG, "number voice: %s", en ? "English (folder 02)" : "Vietnamese (folder 01)");
 }
 
+void do_camera_command(io_cmd_t c) {
+  if (c == IO_CMD_VFLIP_ON || c == IO_CMD_VFLIP_OFF) {
+    const bool on = (c == IO_CMD_VFLIP_ON);
+    if (on != app_camera_get_vflip() && app_camera_set_vflip(on) == ESP_OK) {
+      s_skip_frames = 2;
+      app_core_notify_input_changed();
+    }
+  } else if (c == IO_CMD_HMIRROR_ON || c == IO_CMD_HMIRROR_OFF) {
+    const bool on = (c == IO_CMD_HMIRROR_ON);
+    if (on != app_camera_get_hmirror() && app_camera_set_hmirror(on) == ESP_OK) {
+      s_skip_frames = 2;
+      app_core_notify_input_changed();
+    }
+  }
+}
+
 void do_command(io_cmd_t c) {
   char word[WORD_BUF_BYTES];
   switch (c) {
@@ -277,23 +293,11 @@ void do_command(io_cmd_t c) {
       set_language(c == IO_CMD_LANG_EN);
       break;
     case IO_CMD_VFLIP_ON:
-    case IO_CMD_VFLIP_OFF: {
-      const bool on = (c == IO_CMD_VFLIP_ON);
-      if (on != app_camera_get_vflip() && app_camera_set_vflip(on) == ESP_OK) {
-        s_skip_frames = 2;
-        app_core_notify_input_changed();
-      }
-      break;
-    }
+    case IO_CMD_VFLIP_OFF:
     case IO_CMD_HMIRROR_ON:
-    case IO_CMD_HMIRROR_OFF: {
-      const bool on = (c == IO_CMD_HMIRROR_ON);
-      if (on != app_camera_get_hmirror() && app_camera_set_hmirror(on) == ESP_OK) {
-        s_skip_frames = 2;
-        app_core_notify_input_changed();
-      }
+    case IO_CMD_HMIRROR_OFF:
+      do_camera_command(c);
       break;
-    }
 
     default:
       break;
@@ -526,7 +530,8 @@ esp_err_t app_init(void) {
 
 void app_loop(void) {
   if (s_state != SYS_READY) {
-    while (app_io_get_cmd() != IO_CMD_NONE) {}  // web buttons do nothing until ready
+    // Keep camera orientation controls working even in SYS_FAULT (live preview still runs).
+    for (io_cmd_t c; (c = app_io_get_cmd()) != IO_CMD_NONE;) do_camera_command(c);
   }
   if (s_state == SYS_FAULT) {
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -560,6 +565,7 @@ void app_loop(void) {
     s_skip_frames--;
     return;  // discard frames captured before the orientation change took effect
   }
+  image_provider_publish_gray(s_gray, MODEL_IMG, MODEL_IMG);
   quantize_input(s_gray);
   const int64_t t1 = esp_timer_get_time();
   if (s_interp->Invoke() != kTfLiteOk) {

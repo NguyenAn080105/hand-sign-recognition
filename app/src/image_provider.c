@@ -179,6 +179,37 @@ void image_provider_deinit(void) {
 
 float image_provider_fps(void) { return s_fps; }
 
+void image_provider_publish_gray(const uint8_t *gray, int w, int h) {
+  static uint32_t published_frames = 0;
+  if (!gray || w <= 0 || h <= 0) return;
+  if (w == SNAP_W && h == SNAP_H && atomic_load_explicit(&s_snap_ready, memory_order_acquire)) {
+    if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(5)) == pdTRUE) {
+      memcpy(s_snap, gray, SNAP_BYTES);
+      s_snap_seq++;
+      xSemaphoreGive(s_snap_mtx);
+    }
+  }
+  published_frames++;
+  if (published_frames % 25 == 0) {
+    const int total = w * h;
+    uint32_t sum = 0;
+    uint64_t sum_sq = 0;
+    uint8_t vmin = 255, vmax = 0;
+    for (int k = 0; k < total; k++) {
+      const uint8_t v = gray[k];
+      sum += v;
+      sum_sq += (uint64_t)v * v;
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
+    }
+    const float mean = (float)sum / (float)total;
+    float var = (float)sum_sq / (float)total - mean * mean;
+    if (var < 0.0f) var = 0.0f;
+    ESP_LOGI(TAG, "INPUT seq=%u mean=%.1f std=%.1f min=%u max=%u",
+             (unsigned)s_snap_seq, mean, sqrtf(var), (unsigned)vmin, (unsigned)vmax);
+  }
+}
+
 bool image_provider_copy_last_gray(uint8_t *dst, size_t len, uint32_t *seq_out) {
   if (!dst || len < SNAP_BYTES || !atomic_load_explicit(&s_snap_ready, memory_order_acquire)) return false;
   if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return false;
@@ -242,7 +273,6 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
   static uint8_t *rgb = NULL;  // decoded frame, RGB888
   static size_t rgb_cap = 0;
   static uint32_t timeouts = 0;
-  static uint32_t gray_frames = 0;
   static bool first_logged = false;
 
   if (out == NULL || out_w <= 0 || out_h <= 0) {
@@ -312,34 +342,6 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
       }
       out[i * out_w + j] = (uint8_t)(sum / (uint32_t)((ye - ys) * (xe - xs)));
     }
-  }
-
-  if (out_w == SNAP_W && out_h == SNAP_H && atomic_load_explicit(&s_snap_ready, memory_order_acquire)) {
-    if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(5)) == pdTRUE) {
-      memcpy(s_snap, out, SNAP_BYTES);
-      s_snap_seq++;
-      xSemaphoreGive(s_snap_mtx);
-    }
-  }
-
-  gray_frames++;
-  if (gray_frames % 25 == 0) {
-    const int total = out_w * out_h;
-    uint32_t sum = 0;
-    uint64_t sum_sq = 0;
-    uint8_t vmin = 255, vmax = 0;
-    for (int k = 0; k < total; k++) {
-      const uint8_t v = out[k];
-      sum += v;
-      sum_sq += (uint64_t)v * v;
-      if (v < vmin) vmin = v;
-      if (v > vmax) vmax = v;
-    }
-    const float mean = (float)sum / (float)total;
-    float var = (float)sum_sq / (float)total - mean * mean;
-    if (var < 0.0f) var = 0.0f;
-    ESP_LOGI(TAG, "INPUT seq=%u mean=%.1f std=%.1f min=%u max=%u",
-             (unsigned)s_snap_seq, mean, sqrtf(var), (unsigned)vmin, (unsigned)vmax);
   }
 
   if (!first_logged) {
