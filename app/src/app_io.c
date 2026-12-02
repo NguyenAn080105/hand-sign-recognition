@@ -213,6 +213,7 @@ static const char PAGE[] =
 "<div class=\"row\"><button class=\"sm\" id=\"cb\" onclick=\"cam()\">Tắt camera</button>"
 "<button class=\"sm\" id=\"vb\" onclick=\"vf()\">Lật dọc: -</button>"
 "<button class=\"sm\" id=\"hb\" onclick=\"hm()\">Lật ngang: -</button>"
+"<a href=\"/snap_model\" target=\"_blank\" style=\"color:#e8efe9;text-decoration:none;background:#24312c;border-radius:8px;padding:6px 10px;font-size:14px\">Model input</a>"
 "<span class=\"cap\">Camera: <b id=\"f\">-</b> khung/giây</span></div>"
 "<div class=\"cap\" id=\"vw\" style=\"display:none;color:#ffd166\">⚠ Thử nghiệm: hướng ảnh khác mặc định "
 "(giống lúc chụp dataset), model có thể nhận sai. Khởi động lại board sẽ về mặc định.</div>"
@@ -258,6 +259,56 @@ static const char PAGE[] =
 "try{cx.drawImage(im,(w-q)/2,(h-q)/2,q,q,0,0,96,96)}catch(e){}},150);"
 "go();"
 "</script></body></html>";
+
+static esp_err_t snap_model_handler(httpd_req_t *req) {
+  enum { W = 96, H = 96, HDR = 14 + 40 + 256 * 4, IMG = W * H, TOTAL = HDR + IMG };
+  uint8_t *bmp = heap_caps_malloc(TOTAL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (bmp == NULL) {
+    httpd_resp_send_500(req);
+    return ESP_OK;
+  }
+  if (!image_provider_copy_last_gray(bmp + HDR, IMG, NULL)) {
+    heap_caps_free(bmp);
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, "no model frame yet");
+  }
+  // Flip 96x96 rows in-place to BMP bottom-up order (row width 96 is already 4-byte aligned)
+  uint8_t row_tmp[W];
+  uint8_t *px = bmp + HDR;
+  for (int y = 0; y < H / 2; y++) {
+    uint8_t *top = px + (size_t)y * W;
+    uint8_t *bot = px + (size_t)(H - 1 - y) * W;
+    memcpy(row_tmp, top, W);
+    memcpy(top, bot, W);
+    memcpy(bot, row_tmp, W);
+  }
+  memset(bmp, 0, HDR);
+  // BITMAPFILEHEADER (14 bytes)
+  bmp[0] = 'B'; bmp[1] = 'M';
+  bmp[2] = (uint8_t)(TOTAL & 0xFF); bmp[3] = (uint8_t)((TOTAL >> 8) & 0xFF);
+  bmp[4] = (uint8_t)((TOTAL >> 16) & 0xFF); bmp[5] = (uint8_t)((TOTAL >> 24) & 0xFF);
+  bmp[10] = (uint8_t)(HDR & 0xFF); bmp[11] = (uint8_t)((HDR >> 8) & 0xFF);
+  // BITMAPINFOHEADER (40 bytes)
+  bmp[14] = 40;
+  bmp[18] = W;
+  bmp[22] = H;
+  bmp[26] = 1;   // planes
+  bmp[28] = 8;   // 8 bpp grayscale
+  bmp[34] = (uint8_t)(IMG & 0xFF); bmp[35] = (uint8_t)((IMG >> 8) & 0xFF);
+  bmp[46] = 0; bmp[47] = 1;  // biClrUsed = 256
+  bmp[50] = 0; bmp[51] = 1;  // biClrImportant = 256
+  // 256-entry grayscale BGRA palette (1024 bytes)
+  for (int i = 0; i < 256; i++) {
+    uint8_t *e = bmp + 54 + i * 4;
+    e[0] = (uint8_t)i; e[1] = (uint8_t)i; e[2] = (uint8_t)i; e[3] = 0;
+  }
+  esp_err_t err = httpd_resp_set_type(req, "image/bmp");
+  if (err == ESP_OK) err = httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  if (err == ESP_OK) err = httpd_resp_send(req, (const char *)bmp, TOTAL);
+  heap_caps_free(bmp);
+  return err;
+}
 
 static bool on_web_cmd(const char *cmd, void *ctx) {
   (void)ctx;
@@ -377,6 +428,10 @@ esp_err_t app_io_init(void) {
     uc.state_max = 1200;
     uc.on_cmd = on_web_cmd;
     err = web_ui_start(&uc);
+    if (err == ESP_OK) {
+      const httpd_uri_t snap_uri = {.uri = "/snap_model", .method = HTTP_GET, .handler = snap_model_handler};
+      err = web_ui_add_handler(&snap_uri);
+    }
     if (err == ESP_OK) {
       // Video viewers run on core 0 below the audio task, so speech is never starved
       web_ui_stream_config_t sc = WEB_UI_STREAM_DEFAULT_CONFIG(image_provider_get_jpeg);

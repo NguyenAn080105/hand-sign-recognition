@@ -7,6 +7,7 @@
  */
 #include "image_provider.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -29,6 +30,10 @@ static const char *TAG = "image_provider";
 #define GRAY_WAIT_MS       1000
 #define MIN_DECODE_W       320           // the dataset was QVGA: decode to at least 320x240
 #define MIN_DECODE_H       240
+#define JPEG_WORK_SIZE     3100          // esp_jpeg's documented internal-RAM scratch size
+#define SNAP_W             96
+#define SNAP_H             96
+#define SNAP_BYTES         (SNAP_W * SNAP_H)
 
 typedef struct {
   uint8_t *buf;
@@ -48,6 +53,12 @@ static bool s_running = false;
 
 static uint32_t s_fail_count = 0;
 static volatile float s_fps = 0;
+
+static StaticSemaphore_t s_snap_mtx_buf;
+static SemaphoreHandle_t s_snap_mtx = NULL;
+static uint8_t *s_snap = NULL;
+static uint32_t s_snap_seq = 0;
+static uint8_t s_jpeg_work[JPEG_WORK_SIZE] __attribute__((aligned(4)));
 
 static void *psram_alloc(size_t n) {
   return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
@@ -133,6 +144,8 @@ esp_err_t image_provider_init(void) {
   if (s_running) return ESP_OK;
   if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
   if (s_frame_evt == NULL) s_frame_evt = xEventGroupCreate();
+  if (s_snap_mtx == NULL) s_snap_mtx = xSemaphoreCreateMutexStatic(&s_snap_mtx_buf);
+  if (s_snap == NULL) s_snap = psram_alloc(SNAP_BYTES);
   if (s_mtx == NULL || s_frame_evt == NULL) return ESP_ERR_NO_MEM;
 
   esp_err_t err = app_camera_init();  // logs the reason on failure
@@ -154,6 +167,18 @@ void image_provider_deinit(void) {
 }
 
 float image_provider_fps(void) { return s_fps; }
+
+bool image_provider_copy_last_gray(uint8_t *dst, size_t len, uint32_t *seq_out) {
+  if (!dst || len < SNAP_BYTES || s_snap_mtx == NULL) return false;
+  if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return false;
+  const bool ok = (s_snap != NULL && s_snap_seq != 0);
+  if (ok) {
+    memcpy(dst, s_snap, SNAP_BYTES);
+    if (seq_out) *seq_out = s_snap_seq;
+  }
+  xSemaphoreGive(s_snap_mtx);
+  return ok;
+}
 
 esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint32_t *seq, uint32_t wait_ms) {
   if (!buf || !cap || !len || !seq) return ESP_ERR_INVALID_ARG;
@@ -206,6 +231,7 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
   static uint8_t *rgb = NULL;  // decoded frame, RGB888
   static size_t rgb_cap = 0;
   static uint32_t timeouts = 0;
+  static uint32_t gray_frames = 0;
   static bool first_logged = false;
 
   if (out == NULL || out_w <= 0 || out_h <= 0) {
@@ -231,6 +257,7 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
       .indata_size = len,
       .out_format = JPEG_IMAGE_FORMAT_RGB888,
       .out_scale = JPEG_IMAGE_SCALE_0,
+      .advanced = {.working_buffer = s_jpeg_work, .working_buffer_size = sizeof(s_jpeg_work)},
   };
   esp_jpeg_image_output_t info;
   if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK) {
@@ -272,6 +299,34 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
       }
       out[i * out_w + j] = (uint8_t)(sum / (uint32_t)((ye - ys) * (xe - xs)));
     }
+  }
+
+  if (out_w == SNAP_W && out_h == SNAP_H && s_snap != NULL && s_snap_mtx != NULL) {
+    if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(5)) == pdTRUE) {
+      memcpy(s_snap, out, SNAP_BYTES);
+      s_snap_seq++;
+      xSemaphoreGive(s_snap_mtx);
+    }
+  }
+
+  gray_frames++;
+  if (gray_frames % 25 == 0) {
+    const int total = out_w * out_h;
+    uint32_t sum = 0;
+    uint64_t sum_sq = 0;
+    uint8_t vmin = 255, vmax = 0;
+    for (int k = 0; k < total; k++) {
+      const uint8_t v = out[k];
+      sum += v;
+      sum_sq += (uint64_t)v * v;
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
+    }
+    const float mean = (float)sum / (float)total;
+    float var = (float)sum_sq / (float)total - mean * mean;
+    if (var < 0.0f) var = 0.0f;
+    ESP_LOGI(TAG, "INPUT seq=%u mean=%.1f std=%.1f min=%u max=%u",
+             (unsigned)s_snap_seq, mean, sqrtf(var), (unsigned)vmin, (unsigned)vmax);
   }
 
   if (!first_logged) {

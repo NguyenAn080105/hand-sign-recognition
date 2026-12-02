@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -31,6 +32,10 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out);
 // Waits up to wait_ms. On success *len is the JPEG size and *seq the frame number.
 // ESP_ERR_TIMEOUT: no new frame in time; ESP_ERR_NO_MEM: buffer could not grow.
 esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint32_t *seq, uint32_t wait_ms);
+
+// Copies the most recent 96x96 grayscale model input (9216 bytes) into dst.
+// Returns false if dst is NULL, len < 9216, or no frame has been decoded yet.
+bool image_provider_copy_last_gray(uint8_t *dst, size_t len, uint32_t *seq_out);
 
 // Frames per second delivered by the camera (measured over the last ~2 s).
 float image_provider_fps(void);
