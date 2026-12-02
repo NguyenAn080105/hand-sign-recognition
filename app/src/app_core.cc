@@ -193,7 +193,7 @@ audio_track_t track_for_key(char k, text_fx_t fx) {
       AUDIO_A_BREVE,   AUDIO_A_CIRC,   AUDIO_E_CIRC,     AUDIO_O_CIRC,   AUDIO_O_HORN,   AUDIO_U_HORN,
       AUDIO_D_STROKE,
   };
-  if (fx == TEXT_FX_IGNORED) return AUDIO_NONE;
+  if (fx == TEXT_FX_IGNORED || fx == TEXT_FX_TONE_CLEARED) return AUDIO_NONE;
   if (fx != TEXT_FX_KEY && (unsigned)fx < sizeof(FX_TRACK) / sizeof(FX_TRACK[0])) return FX_TRACK[fx];
   return audio_track_from_char(k);
 }
@@ -310,19 +310,26 @@ void do_command(io_cmd_t c) {
 void on_accept(int c) {
   char word[WORD_BUF_BYTES];
   char event[40];
-  s_accepted++;
   if (c == s_idx_space) {
+    s_accepted++;
     text_space();
     say_or_beep(AUDIO_SPACE, SND_SPACE);
   } else if (c == s_idx_del) {
+    s_accepted++;
     text_delete();
     say_or_beep(AUDIO_DELETE, SND_DELETE);
   } else if (c == s_idx_ok) {
+    s_accepted++;
     text_confirm(word, sizeof(word));
     say_or_beep(AUDIO_CONFIRM, SND_CONFIRM);
   } else if (MODEL_LABELS[c][1] == 0) {  // a letter or a digit
     const char k = MODEL_LABELS[c][0];
-    say_or_beep(track_for_key(k, text_key(k)), SND_KEY);
+    const text_fx_t fx = text_key(k);
+    if (fx == TEXT_FX_IGNORED) return;  // no-op key (e.g. '5' without vowel): skip count & feedback
+    s_accepted++;
+    say_or_beep(track_for_key(k, fx), fx == TEXT_FX_TONE_CLEARED ? SND_DELETE : SND_KEY);
+  } else {
+    s_accepted++;
   }
   snprintf(event, sizeof(event), "sign accepted: %s", MODEL_LABELS[c]);
   log_text(event);

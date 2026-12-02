@@ -207,8 +207,8 @@ text_fx_t text_key(char k) {
     if (u1[i].mod != u0[i].mod && u1[i].mod != MOD_NONE) return mark_fx(u1[i]);   // AA -> Â, UW -> Ư, DD -> Đ
   if (n1 > n0 && u1[n1 - 1].mod != MOD_NONE) return mark_fx(u1[n1 - 1]);         // standalone W -> Ư
   if (k == '5') {
-    if (t0 == 5 && t1 == 0) return TEXT_FX_IGNORED;  // second '5' removed the dot-below tone
-    s_keys[--s_nkeys] = 0;                           // no vowel yet: drop ghost '5' so DELETE works cleanly
+    if (t0 == 5 && t1 == 0) return TEXT_FX_TONE_CLEARED;  // second '5' removed the dot-below tone
+    s_keys[--s_nkeys] = 0;                                // no vowel yet: drop ghost '5' so DELETE works cleanly
     return TEXT_FX_IGNORED;
   }
   return TEXT_FX_KEY;
