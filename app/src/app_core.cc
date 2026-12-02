@@ -37,6 +37,7 @@
 #include "image_provider.h"
 #include "model_data.h"
 #include "sign_filter.h"
+static_assert(MODEL_NUM_CLASSES <= SF_MAX_CLASSES, "model exceeds sign_filter capacity");
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"

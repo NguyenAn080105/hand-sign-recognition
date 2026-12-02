@@ -50,10 +50,10 @@ int main(void)
     assert(sign_filter_update(&f, p, t, &st) == SF_EV_ACCEPT);
     assert(st.cls == IDX_E && st.held_us >= 800000U);
 
-    // (b) Pattern 70, 70, 30, 70, 70, 70 (one dip) still gives ACCEPT
+    // (b) Pattern 70, 70, 35, 70, 70, 70 (one dip, no exact 0.50 tie) still gives ACCEPT
     init_default(&f);
     t = 1000000LL;
-    const float pat_b[] = {0.70f, 0.70f, 0.30f, 0.70f, 0.70f, 0.70f, 0.70f};
+    const float pat_b[] = {0.70f, 0.70f, 0.35f, 0.70f, 0.70f, 0.70f, 0.70f};
     bool got_accept = false;
     for (size_t i = 0; i < sizeof(pat_b) / sizeof(pat_b[0]); i++, t += STEP_US) {
         make_prob(p, IDX_E, pat_b[i]);

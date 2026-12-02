@@ -274,12 +274,17 @@ esp_err_t lcd_view_start(const lcd_view_config_t *cfg)
     const size_t strip_bytes = (size_t)max_w * STRIP_ROWS * 2;
     s_cfg.panel.max_transfer = strip_bytes;
 
+    esp_err_t err = ESP_OK;
     for (int i = 0; i < 2; i++) {
         if (s_strip[i] == NULL) s_strip[i] = heap_caps_malloc(strip_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-        ESP_RETURN_ON_FALSE(s_strip[i], ESP_ERR_NO_MEM, TAG, "no DMA memory for the strips");
+        if (s_strip[i] == NULL) {
+            ESP_LOGE(TAG, "no DMA memory for the strips");
+            err = ESP_ERR_NO_MEM;
+            goto fail;
+        }
         s_ticket[i] = 0;
     }
-    esp_err_t err = st7735_init(&s_cfg.panel, &s_lcd);
+    err = st7735_init(&s_cfg.panel, &s_lcd);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "panel init failed: %s", esp_err_to_name(err));
         goto fail;
