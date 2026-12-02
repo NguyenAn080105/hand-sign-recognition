@@ -29,6 +29,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "app_camera_esp.h"
 #include "app_io.h"
 #include "app_selftest.h"
 #include "app_text.h"
@@ -173,7 +174,14 @@ void apply_mode(text_mode_t m) {
   }
   for (int c = 0; c < MODEL_NUM_CLASSES; c++)
     if (!s_allowed[m][c]) s_prob[c] = 0;
+  // Preserve raw command probabilities so mode renormalization never inflates XOA/XAC_NHAN/KHOANG_TRANG.
+  const float raw_ok = (s_idx_ok >= 0) ? s_prob[s_idx_ok] : 0.0f;
+  const float raw_del = (s_idx_del >= 0) ? s_prob[s_idx_del] : 0.0f;
+  const float raw_space = (s_idx_space >= 0) ? s_prob[s_idx_space] : 0.0f;
   s_last_mass = sign_filter_renorm(s_prob, MODEL_NUM_CLASSES, 0.5f);
+  if (s_idx_ok >= 0) s_prob[s_idx_ok] = raw_ok;
+  if (s_idx_del >= 0) s_prob[s_idx_del] = raw_del;
+  if (s_idx_space >= 0) s_prob[s_idx_space] = raw_space;
 }
 
 // Clip for an accepted sign that was typed: what the key did in Telex (W -> "ư", S -> "dấu sắc",
@@ -266,6 +274,14 @@ void do_command(io_cmd_t c) {
     case IO_CMD_LANG_VI:
     case IO_CMD_LANG_EN:
       set_language(c == IO_CMD_LANG_EN);
+      break;
+    case IO_CMD_VFLIP_ON:
+    case IO_CMD_VFLIP_OFF:
+      if (app_camera_set_vflip(c == IO_CMD_VFLIP_ON) == ESP_OK) app_core_notify_input_changed();
+      break;
+    case IO_CMD_HMIRROR_ON:
+    case IO_CMD_HMIRROR_OFF:
+      if (app_camera_set_hmirror(c == IO_CMD_HMIRROR_ON) == ESP_OK) app_core_notify_input_changed();
       break;
 
     default:

@@ -20,7 +20,6 @@
 #include "esp_log.h"
 
 #include "app_camera_esp.h"
-#include "app_core.h"
 #include "app_selftest.h"
 #include "image_provider.h"
 #include "lcd_view.h"
@@ -313,26 +312,12 @@ static esp_err_t snap_model_handler(httpd_req_t *req) {
 
 static bool on_web_cmd(const char *cmd, void *ctx) {
   (void)ctx;
-  // Experiment buttons: flip/mirror the sensor at once (a short SCCB write), video and model input alike
-  if (strcmp(cmd, "vflip_on") == 0 || strcmp(cmd, "vflip_off") == 0) {
-    if (app_camera_set_vflip(cmd[6] == 'o' && cmd[7] == 'n') == ESP_OK) {
-      app_core_notify_input_changed();
-      return true;
-    }
-    return false;
-  }
-  if (strcmp(cmd, "hmirror_on") == 0 || strcmp(cmd, "hmirror_off") == 0) {
-    if (app_camera_set_hmirror(cmd[8] == 'o' && cmd[9] == 'n') == ESP_OK) {
-      app_core_notify_input_changed();
-      return true;
-    }
-    return false;
-  }
   static const struct { const char *name; io_cmd_t cmd; } MAP[] = {
       {"space", IO_CMD_SPACE}, {"del", IO_CMD_DELETE}, {"ok", IO_CMD_CONFIRM},
       {"clear", IO_CMD_CLEAR}, {"vi", IO_CMD_LANG_VI},  {"en", IO_CMD_LANG_EN},
       {"m_num", IO_CMD_MODE_NUM}, {"m_telex", IO_CMD_MODE_VI_TELEX}, {"m_vi", IO_CMD_MODE_VI},
-      {"m_en", IO_CMD_MODE_EN},
+      {"m_en", IO_CMD_MODE_EN}, {"vflip_on", IO_CMD_VFLIP_ON}, {"vflip_off", IO_CMD_VFLIP_OFF},
+      {"hmirror_on", IO_CMD_HMIRROR_ON}, {"hmirror_off", IO_CMD_HMIRROR_OFF},
   };
   for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
     if (strcmp(cmd, MAP[i].name) == 0) {

@@ -188,6 +188,7 @@ static text_fx_t mark_fx(unit_t u) {
 
 text_fx_t text_key(char k) {
   if (s_mode == TEXT_MODE_VI_TELEX && k == '5') {
+    if (s_nkeys >= MAX_KEYS) return TEXT_FX_IGNORED;  // at capacity: do not commit/split word for '5'
     unit_t u0[MAX_KEYS];
     int t0, n0 = build(s_keys, s_nkeys, u0, &t0);
     if (!has_vowel(u0, n0)) return TEXT_FX_IGNORED;  // no vowel yet: reject before MAX_KEYS rollover
