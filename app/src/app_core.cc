@@ -561,6 +561,13 @@ void app_loop(void) {
            mode_tag(text_get_mode()), MODEL_LABELS[c1], p1, MODEL_LABELS[c2], p2, (int)((t1 - t0) / 1000),
            (int)((t2 - t1) / 1000));
 
+  // Discard this in-flight frame if mode/orientation changed while capturing or inferring.
+  if (s_input_changed.exchange(false, std::memory_order_acq_rel)) {
+    sign_filter_reset(&s_filt);
+    ESP_LOGI(TAG, "FILT ev=RST");
+    return;
+  }
+
   // Temporal filter: EMA smoothing + hysteresis + grace frames + command-class gating.
   sf_status_t st;
   const sf_event_t ev = sign_filter_update(&s_filt, s_prob, t2, &st);

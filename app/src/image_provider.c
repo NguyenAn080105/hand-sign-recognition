@@ -58,7 +58,11 @@ static StaticSemaphore_t s_snap_mtx_buf;
 static SemaphoreHandle_t s_snap_mtx = NULL;
 static uint8_t *s_snap = NULL;
 static uint32_t s_snap_seq = 0;
+#ifndef CONFIG_JD_FASTDECODE_TABLE
+// Reusable internal-RAM scratch for tjpgd (safe: only app_task calls image_provider_get_gray).
+// When CONFIG_JD_FASTDECODE_TABLE is enabled, tjpgd requires ~65 KB, so let esp_jpeg manage it.
 static uint8_t s_jpeg_work[JPEG_WORK_SIZE] __attribute__((aligned(4)));
+#endif
 
 static void *psram_alloc(size_t n) {
   return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
@@ -257,7 +261,9 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
       .indata_size = len,
       .out_format = JPEG_IMAGE_FORMAT_RGB888,
       .out_scale = JPEG_IMAGE_SCALE_0,
+#ifndef CONFIG_JD_FASTDECODE_TABLE
       .advanced = {.working_buffer = s_jpeg_work, .working_buffer_size = sizeof(s_jpeg_work)},
+#endif
   };
   esp_jpeg_image_output_t info;
   if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK) {
