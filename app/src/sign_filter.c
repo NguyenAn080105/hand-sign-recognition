@@ -164,11 +164,13 @@ sf_event_t sign_filter_update(sign_filter_t *f, const float *prob, int64_t now_u
 
     // 4. Holding state
     if (f->hold_cls >= 0) {
-        const uint32_t target_hold = is_cmd_class(f, f->hold_cls) ? f->cfg.cmd_hold_us : f->cfg.hold_us;
+        const bool is_cmd = is_cmd_class(f, f->hold_cls);
+        const uint32_t target_hold = is_cmd ? f->cfg.cmd_hold_us : f->cfg.hold_us;
         if (c1 == f->hold_cls && p1 >= f->cfg.stay_pct) {
-            if (f->miss == 0) f->held_us += dt;  // do not credit the interval since a missed frame
+            const bool fresh_ok = !is_cmd || to_pct(p[f->hold_cls]) >= f->cfg.stay_pct;
+            if (f->miss == 0 && fresh_ok) f->held_us += dt;  // do not credit miss-to-recovery or released cmd frame
             f->miss = 0;
-            if (f->held_us >= target_hold) {
+            if (f->held_us >= target_hold && fresh_ok) {
                 const int acc_cls = f->hold_cls;
                 const uint32_t acc_held = f->held_us;
                 f->latched = true;
