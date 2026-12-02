@@ -77,6 +77,7 @@ int8_t s_qlut[256];         // pixel -> int8 quantization lookup table
 sign_filter_t s_filt;
 float s_last_mass = 1.0f;
 std::atomic<bool> s_input_changed{false};
+int s_skip_frames = 0;  // frames to discard after a camera orientation change (flushes 2-deep FB pipeline)
 
 // Indices of the special classes (looked up by label, -1 if the model lacks them)
 int s_idx_none = -1, s_idx_ok = -1, s_idx_del = -1, s_idx_space = -1;
@@ -276,13 +277,23 @@ void do_command(io_cmd_t c) {
       set_language(c == IO_CMD_LANG_EN);
       break;
     case IO_CMD_VFLIP_ON:
-    case IO_CMD_VFLIP_OFF:
-      if (app_camera_set_vflip(c == IO_CMD_VFLIP_ON) == ESP_OK) app_core_notify_input_changed();
+    case IO_CMD_VFLIP_OFF: {
+      const bool on = (c == IO_CMD_VFLIP_ON);
+      if (on != app_camera_get_vflip() && app_camera_set_vflip(on) == ESP_OK) {
+        s_skip_frames = 2;
+        app_core_notify_input_changed();
+      }
       break;
+    }
     case IO_CMD_HMIRROR_ON:
-    case IO_CMD_HMIRROR_OFF:
-      if (app_camera_set_hmirror(c == IO_CMD_HMIRROR_ON) == ESP_OK) app_core_notify_input_changed();
+    case IO_CMD_HMIRROR_OFF: {
+      const bool on = (c == IO_CMD_HMIRROR_ON);
+      if (on != app_camera_get_hmirror() && app_camera_set_hmirror(on) == ESP_OK) {
+        s_skip_frames = 2;
+        app_core_notify_input_changed();
+      }
       break;
+    }
 
     default:
       break;
@@ -544,6 +555,10 @@ void app_loop(void) {
   if (image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray) != ESP_OK) {
     vTaskDelay(RETRY_DELAY_TICKS);  // the provider logs the failure and supervises the camera
     return;
+  }
+  if (s_skip_frames > 0) {
+    s_skip_frames--;
+    return;  // discard frames captured before the orientation change took effect
   }
   quantize_input(s_gray);
   const int64_t t1 = esp_timer_get_time();

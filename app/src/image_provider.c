@@ -8,6 +8,7 @@
 #include "image_provider.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -58,6 +59,7 @@ static StaticSemaphore_t s_snap_mtx_buf;
 static SemaphoreHandle_t s_snap_mtx = NULL;
 static uint8_t *s_snap = NULL;
 static uint32_t s_snap_seq = 0;
+static atomic_bool s_snap_ready = false;
 #ifndef CONFIG_JD_FASTDECODE_TABLE
 // Reusable internal-RAM scratch for tjpgd (safe: only app_task calls image_provider_get_gray).
 // When CONFIG_JD_FASTDECODE_TABLE is enabled, tjpgd requires ~65 KB, so let esp_jpeg manage it.
@@ -148,8 +150,13 @@ esp_err_t image_provider_init(void) {
   if (s_running) return ESP_OK;
   if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
   if (s_frame_evt == NULL) s_frame_evt = xEventGroupCreate();
-  if (s_snap_mtx == NULL) s_snap_mtx = xSemaphoreCreateMutexStatic(&s_snap_mtx_buf);
-  if (s_snap == NULL) s_snap = psram_alloc(SNAP_BYTES);
+  if (!atomic_load_explicit(&s_snap_ready, memory_order_relaxed)) {
+    if (s_snap_mtx == NULL) s_snap_mtx = xSemaphoreCreateMutexStatic(&s_snap_mtx_buf);
+    if (s_snap == NULL) s_snap = psram_alloc(SNAP_BYTES);
+    if (s_snap_mtx != NULL && s_snap != NULL) {
+      atomic_store_explicit(&s_snap_ready, true, memory_order_release);
+    }
+  }
   if (s_mtx == NULL || s_frame_evt == NULL) return ESP_ERR_NO_MEM;
 
   esp_err_t err = app_camera_init();  // logs the reason on failure
@@ -173,9 +180,9 @@ void image_provider_deinit(void) {
 float image_provider_fps(void) { return s_fps; }
 
 bool image_provider_copy_last_gray(uint8_t *dst, size_t len, uint32_t *seq_out) {
-  if (!dst || len < SNAP_BYTES || s_snap_mtx == NULL) return false;
+  if (!dst || len < SNAP_BYTES || !atomic_load_explicit(&s_snap_ready, memory_order_acquire)) return false;
   if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return false;
-  const bool ok = (s_snap != NULL && s_snap_seq != 0);
+  const bool ok = (s_snap_seq != 0);
   if (ok) {
     memcpy(dst, s_snap, SNAP_BYTES);
     if (seq_out) *seq_out = s_snap_seq;
@@ -307,7 +314,7 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
     }
   }
 
-  if (out_w == SNAP_W && out_h == SNAP_H && s_snap != NULL && s_snap_mtx != NULL) {
+  if (out_w == SNAP_W && out_h == SNAP_H && atomic_load_explicit(&s_snap_ready, memory_order_acquire)) {
     if (xSemaphoreTake(s_snap_mtx, pdMS_TO_TICKS(5)) == pdTRUE) {
       memcpy(s_snap, out, SNAP_BYTES);
       s_snap_seq++;
