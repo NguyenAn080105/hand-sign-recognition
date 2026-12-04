@@ -42,6 +42,21 @@ static_assert(MODEL_NUM_CLASSES <= SF_MAX_CLASSES, "model exceeds sign_filter ca
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED
+extern "C" {
+#include "esp_nn_esp32s3.h"
+}
+#endif
+
+#ifndef APP_LOG_EVERY_FRAME
+#define APP_LOG_EVERY_FRAME 0
+#endif
+
+// Opt-in internal-RAM preferred scratch for ESP-NN conv/depthwise layers (0 = disabled until
+// on-device soak confirms steady-state internal + DMA headroom; model panel convs need 19520/22592 B).
+#ifndef APP_NN_PREFERRED_SCRATCH_BYTES
+#define APP_NN_PREFERRED_SCRATCH_BYTES 0
+#endif
 
 namespace {
 
@@ -53,6 +68,14 @@ constexpr int NUM_PAIRS = 4;
 constexpr int MAX_OPS = 20;
 
 constexpr int64_t STATUS_PERIOD_US = 15 * 1000 * 1000;  // link and heap status interval
+constexpr int64_t IDLE_YIELD_PERIOD_US = 500 * 1000;    // Core 1 idle yield deadline (500 ms << 5 s TWDT)
+constexpr TickType_t IDLE_YIELD_TICKS = 2;              // real sleep (>= 10..20 ms @ 100 Hz) so IDLE1 runs
+constexpr uint32_t FRAME_LOG_STRIDE = 5;                // sample verbose frame: line when !APP_LOG_EVERY_FRAME
+constexpr int MAX_CMDS_PER_LOOP = 8;                    // bound command drain per loop to protect Core 1 idle
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED && (APP_NN_PREFERRED_SCRATCH_BYTES > 0)
+constexpr size_t INTERNAL_RAM_FLOOR_BYTES = 70 * 1024;  // preserve steady-state internal 8-bit RAM headroom
+constexpr size_t INTERNAL_DMA_BLOCK_FLOOR_BYTES = 32 * 1024;  // preserve largest internal DMA block headroom
+#endif
 constexpr TickType_t RETRY_DELAY_TICKS = pdMS_TO_TICKS(100);
 constexpr int64_t CAMERA_RETRY_US = 3 * 1000 * 1000;     // camera re-check interval while not ready
 constexpr int CAMERA_CHECK_FRAMES = 5;                   // capture attempts per camera check
@@ -73,6 +96,12 @@ TfLiteTensor *s_output = nullptr;
 uint8_t *s_arena = nullptr;
 uint8_t *s_gray = nullptr;  // grayscale frame, MODEL_IMG x MODEL_IMG
 int8_t s_qlut[256];         // pixel -> int8 quantization lookup table
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED && (APP_NN_PREFERRED_SCRATCH_BYTES > 0)
+void *s_nn_scratch = nullptr;
+size_t s_nn_scratch_bytes = 0;
+#endif
+int64_t s_last_idle_yield_us = 0;
+uint32_t s_frame_log_count = 0;
 
 sign_filter_t s_filt;
 float s_last_mass = 1.0f;
@@ -480,9 +509,54 @@ esp_err_t check_camera(bool reinit) {
   return err;
 }
 
+// Stage an opt-in 16-byte-aligned internal-RAM scratch buffer for ESP-NN conv/depthwise layers
+// after camera, LCD, Wi-Fi, audio, and model init. Verifies post-allocation internal 8-bit free
+// RAM and largest internal DMA block floors; frees and skips if either floor is breached.
+void configure_nn_scratch() {
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED && (APP_NN_PREFERRED_SCRATCH_BYTES > 0)
+  if (s_nn_scratch != nullptr) return;
+  const size_t want = (size_t)APP_NN_PREFERRED_SCRATCH_BYTES;
+  void *buf = heap_caps_aligned_alloc(16, want, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (buf == nullptr) {
+    ESP_LOGW(TAG, "esp-nn preferred internal scratch alloc failed (%u B); using PSRAM arena", (unsigned)want);
+    return;
+  }
+  const size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  const size_t dma_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  if (free_int < INTERNAL_RAM_FLOOR_BYTES || dma_largest < INTERNAL_DMA_BLOCK_FLOOR_BYTES) {
+    heap_caps_free(buf);
+    ESP_LOGW(TAG, "esp-nn preferred scratch (%u B) rejected: internal_free=%u (<%u) dma_largest=%u (<%u)",
+             (unsigned)want, (unsigned)free_int, (unsigned)INTERNAL_RAM_FLOOR_BYTES,
+             (unsigned)dma_largest, (unsigned)INTERNAL_DMA_BLOCK_FLOOR_BYTES);
+    return;
+  }
+  s_nn_scratch = buf;
+  s_nn_scratch_bytes = want;
+  esp_nn_set_conv_preferred_scratch_buf_esp32s3(s_nn_scratch, s_nn_scratch_bytes);
+  esp_nn_set_depthwise_conv_preferred_scratch_buf_esp32s3(s_nn_scratch, s_nn_scratch_bytes);
+  ESP_LOGI(TAG, "esp-nn preferred internal scratch enabled: %u B (internal_free=%u, dma_largest=%u)",
+           (unsigned)s_nn_scratch_bytes, (unsigned)free_int, (unsigned)dma_largest);
+#endif
+}
+
+// Yields Core 1 on a bounded deadline so IDLE1 runs and feeds the 5 s task watchdog without
+// burning a 10 ms tick on every single inference frame.
+void maybe_yield_core1(int64_t now_us) {
+  if (s_last_idle_yield_us == 0) {
+    s_last_idle_yield_us = now_us;
+    return;
+  }
+  if (now_us - s_last_idle_yield_us >= IDLE_YIELD_PERIOD_US) {
+    vTaskDelay(IDLE_YIELD_TICKS);
+    s_last_idle_yield_us = esp_timer_get_time();
+  }
+}
+
 // Every check passed: start recognition and tell the user.
 void become_ready() {
+  configure_nn_scratch();
   s_state = SYS_READY;
+  s_last_idle_yield_us = esp_timer_get_time();
   app_core_notify_input_changed();
   say_or_beep(AUDIO_SYS_READY, SND_READY);  // "sẵn sàng"
   ESP_LOGI(TAG, "===== SYSTEM READY (%d warnings) ===== web page: http://%s  wifi: %s / %s",
@@ -542,7 +616,8 @@ void app_loop(void) {
   if (s_state != SYS_READY) {
     // Keep camera orientation controls working even in SYS_FAULT (live preview still runs).
     bool cam_changed = false;
-    for (io_cmd_t c; (c = app_io_get_cmd()) != IO_CMD_NONE;) {
+    io_cmd_t c;
+    for (int n = 0; n < MAX_CMDS_PER_LOOP && (c = app_io_get_cmd()) != IO_CMD_NONE; n++) {
       if (do_camera_command(c)) cam_changed = true;
     }
     if (cam_changed) publish("", 0);
@@ -564,7 +639,15 @@ void app_loop(void) {
     return;
   }
 
-  for (io_cmd_t c; (c = app_io_get_cmd()) != IO_CMD_NONE;) do_command(c);  // commands from the web page
+  io_cmd_t cmd;
+  int cmd_count = 0;
+  for (; cmd_count < MAX_CMDS_PER_LOOP && (cmd = app_io_get_cmd()) != IO_CMD_NONE; cmd_count++) {
+    do_command(cmd);  // commands from the web page (bounded batch preserves FIFO & Core 1 idle)
+  }
+  if (cmd_count == MAX_CMDS_PER_LOOP) {
+    maybe_yield_core1(esp_timer_get_time());
+    return;  // drain remaining queued commands before running inference
+  }
   if (app_io_button_pressed()) next_mode();
   if (s_input_changed.exchange(false, std::memory_order_acq_rel)) {
     sign_filter_reset(&s_filt);
@@ -574,10 +657,12 @@ void app_loop(void) {
   const int64_t t0 = esp_timer_get_time();
   if (image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray) != ESP_OK) {
     vTaskDelay(RETRY_DELAY_TICKS);  // the provider logs the failure and supervises the camera
+    s_last_idle_yield_us = esp_timer_get_time();
     return;
   }
   if (s_skip_frames > 0) {
     s_skip_frames--;
+    maybe_yield_core1(esp_timer_get_time());
     return;  // discard frames captured before the orientation change took effect
   }
   image_provider_publish_gray(s_gray, MODEL_IMG, MODEL_IMG);
@@ -589,34 +674,42 @@ void app_loop(void) {
       ESP_LOGE(TAG, "inference failed (consecutive failures=%u)", (unsigned)s_invoke_failures);
     }
     vTaskDelay(RETRY_DELAY_TICKS);
+    s_last_idle_yield_us = esp_timer_get_time();
     return;
   }
   s_invoke_failures = 0;
   const int64_t t2 = esp_timer_get_time();
 
   read_probs();
-  // Diagnosis: the raw model output, before the mode removes classes (e.g. the digit 1 in letter
-  // modes). Tells a model error (raw top1 wrong) from a mode filter effect (raw top1 right).
-  int r[3] = {-1, -1, -1};
-  for (int c = 0; c < MODEL_NUM_CLASSES; c++) {
-    if (r[0] < 0 || s_prob[c] > s_prob[r[0]]) { r[2] = r[1]; r[1] = r[0]; r[0] = c; }
-    else if (r[1] < 0 || s_prob[c] > s_prob[r[1]]) { r[2] = r[1]; r[1] = c; }
-    else if (r[2] < 0 || s_prob[c] > s_prob[r[2]]) { r[2] = c; }
+  const bool log_frame = (APP_LOG_EVERY_FRAME != 0) || ((s_frame_log_count++ % FRAME_LOG_STRIDE) == 0);
+  int r[3] = {0, 0, 0};
+  int rp[3] = {0, 0, 0};
+  if (log_frame) {
+    // Diagnosis: the raw model output, before the mode removes classes (e.g. the digit 1 in letter
+    // modes). Tells a model error (raw top1 wrong) from a mode filter effect (raw top1 right).
+    r[0] = r[1] = r[2] = -1;
+    for (int c = 0; c < MODEL_NUM_CLASSES; c++) {
+      if (r[0] < 0 || s_prob[c] > s_prob[r[0]]) { r[2] = r[1]; r[1] = r[0]; r[0] = c; }
+      else if (r[1] < 0 || s_prob[c] > s_prob[r[1]]) { r[2] = r[1]; r[1] = c; }
+      else if (r[2] < 0 || s_prob[c] > s_prob[r[2]]) { r[2] = c; }
+    }
+    for (int k = 0; k < 3; k++) rp[k] = (int)lroundf(s_prob[r[k]] * 100.0f);
   }
-  int rp[3];  // apply_mode() changes s_prob: keep the raw percentages
-  for (int k = 0; k < 3; k++) rp[k] = (int)lroundf(s_prob[r[k]] * 100.0f);
   apply_mode(text_get_mode());
   int p1, c2, p2;
   const int c1 = top2(&p1, &c2, &p2);
-  ESP_LOGI(TAG, "frame: raw=%s %d%% %s %d%% %s %d%% | mode %s -> top1=%s %d%% top2=%s %d%% | capture=%d ms infer=%d ms",
-           MODEL_LABELS[r[0]], rp[0], MODEL_LABELS[r[1]], rp[1], MODEL_LABELS[r[2]], rp[2],
-           mode_tag(text_get_mode()), MODEL_LABELS[c1], p1, MODEL_LABELS[c2], p2, (int)((t1 - t0) / 1000),
-           (int)((t2 - t1) / 1000));
+  if (log_frame) {
+    ESP_LOGI(TAG, "frame: raw=%s %d%% %s %d%% %s %d%% | mode %s -> top1=%s %d%% top2=%s %d%% | capture=%d ms infer=%d ms",
+             MODEL_LABELS[r[0]], rp[0], MODEL_LABELS[r[1]], rp[1], MODEL_LABELS[r[2]], rp[2],
+             mode_tag(text_get_mode()), MODEL_LABELS[c1], p1, MODEL_LABELS[c2], p2, (int)((t1 - t0) / 1000),
+             (int)((t2 - t1) / 1000));
+  }
 
   // Discard this in-flight frame if mode/orientation changed while capturing or inferring.
   if (s_input_changed.exchange(false, std::memory_order_acq_rel)) {
     sign_filter_reset(&s_filt);
     ESP_LOGI(TAG, "FILT ev=RST");
+    maybe_yield_core1(esp_timer_get_time());
     return;
   }
 
@@ -640,9 +733,11 @@ void app_loop(void) {
   if (t2 - s_last_status > STATUS_PERIOD_US) {  // periodic supervision report
     s_last_status = t2;
     app_io_log_link_status();
-    ESP_LOGI(TAG, "status: accepted_signs=%u audio_underruns=%u heap_internal=%u heap_psram=%u",
-             s_accepted, (unsigned)audio_player_underruns(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+    ESP_LOGI(TAG, "status: accepted_signs=%u audio_underruns=%u heap_internal=%u dma_largest=%u heap_psram=%u",
+             s_accepted, (unsigned)audio_player_underruns(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
   }
-  vTaskDelay(1);  // yield to the idle task (watchdog)
+  maybe_yield_core1(esp_timer_get_time());
 }

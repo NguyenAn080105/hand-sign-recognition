@@ -17,10 +17,19 @@
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_caps.h"
 #include "esp_timer.h"
 #include "jpeg_decoder.h"
 #include "app_camera_esp.h"
 #include "esp_camera.h"
+#include "gray_reduce.h"
+
+#if CONFIG_JD_USE_ROM && defined(ESP_ROM_HAS_JPEG_DECODE) && !defined(CONFIG_JD_FASTDECODE_TABLE)
+#include "rom/tjpgd.h"
+#define USE_FUSED_ROM_JPEG 1
+#else
+#define USE_FUSED_ROM_JPEG 0
+#endif
 
 static const char *TAG = "image_provider";
 
@@ -49,7 +58,7 @@ static EventGroupHandle_t s_frame_evt = NULL;
 #define FRAME_BIT BIT0
 static jpeg_slot_t s_slot[2];   // [s_front] is readable, the other one is filled by the capture task
 static int s_front = 0;
-static volatile uint32_t s_seq = 0;   // number of the frame in the front slot, 0 = none yet
+static _Atomic uint32_t s_seq = 0;    // number of the frame in the front slot, 0 = none yet
 static bool s_running = false;
 
 static uint32_t s_fail_count = 0;
@@ -125,7 +134,9 @@ static void capture_task(void *arg) {
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     s_front = !s_front;
-    s_seq++;
+    uint32_t next_seq = atomic_load_explicit(&s_seq, memory_order_relaxed) + 1u;
+    if (next_seq == 0) next_seq = 1u;  // 0 is reserved for "no frame yet"
+    atomic_store_explicit(&s_seq, next_seq, memory_order_release);
     xSemaphoreGive(s_mtx);
     xEventGroupSetBits(s_frame_evt, FRAME_BIT);  // releases the readers blocked on the bit
     xEventGroupClearBits(s_frame_evt, FRAME_BIT);
@@ -226,28 +237,53 @@ esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint3
   if (!buf || !cap || !len || !seq) return ESP_ERR_INVALID_ARG;
   if (s_mtx == NULL || s_frame_evt == NULL) return ESP_ERR_INVALID_STATE;
   const int64_t end = esp_timer_get_time() + (int64_t)wait_ms * 1000;
+  bool grew_zero_wait = false;
   for (;;) {
-    if (s_seq != 0 && s_seq != *seq) {
-      esp_err_t err = ESP_OK;
-      xSemaphoreTake(s_mtx, portMAX_DELAY);
-      const jpeg_slot_t *f = &s_slot[s_front];
-      if (f->len > *cap) {  // grow the caller's buffer
-        uint8_t *b = psram_alloc(f->len + f->len / 4);
-        if (b) {
-          heap_caps_free(*buf);
-          *buf = b;
-          *cap = f->len + f->len / 4;
+    const uint32_t cur_seq = atomic_load_explicit(&s_seq, memory_order_acquire);
+    if (cur_seq != 0 && cur_seq != *seq) {
+      const int64_t rem_us = end - esp_timer_get_time();
+      TickType_t lock_ticks = 0;
+      if (rem_us > 0) {
+        lock_ticks = pdMS_TO_TICKS((uint32_t)((rem_us + 999) / 1000));
+        if (lock_ticks == 0) lock_ticks = 1;  // block (priority inheritance) instead of spinning
+      }
+      if (xSemaphoreTake(s_mtx, lock_ticks) != pdTRUE) {
+        if (wait_ms == 0 || esp_timer_get_time() >= end) return ESP_ERR_TIMEOUT;
+        continue;
+      }
+
+      bool copied = false;
+      size_t need_grow = 0;
+      const uint32_t locked_seq = atomic_load_explicit(&s_seq, memory_order_relaxed);
+      if (locked_seq != 0 && locked_seq != *seq) {
+        const jpeg_slot_t *f = &s_slot[s_front];
+        if (f->len <= *cap) {
+          memcpy(*buf, f->buf, f->len);
+          *len = f->len;
+          *seq = locked_seq;
+          copied = true;
+        } else {
+          need_grow = f->len;
         }
       }
-      if (f->len <= *cap) {
-        memcpy(*buf, f->buf, f->len);
-        *len = f->len;
-        *seq = s_seq;
-      } else {
-        err = ESP_ERR_NO_MEM;
-      }
       xSemaphoreGive(s_mtx);
-      return err;
+
+      if (copied) return ESP_OK;
+      if (need_grow > 0) {
+        const size_t new_cap = need_grow + need_grow / 4;
+        uint8_t *b = psram_alloc(new_cap);
+        if (b == NULL) return ESP_ERR_NO_MEM;
+        heap_caps_free(*buf);
+        *buf = b;
+        *cap = new_cap;
+        if (wait_ms == 0) {
+          if (grew_zero_wait) return ESP_ERR_TIMEOUT;
+          grew_zero_wait = true;
+          continue;  // allow one nonblocking reacquisition after buffer growth
+        }
+        if (esp_timer_get_time() >= end) return ESP_ERR_TIMEOUT;
+        continue;  // reacquire mutex and recheck latest slot/size
+      }
     }
     if (esp_timer_get_time() >= end) return ESP_ERR_TIMEOUT;
     // Sleep until the next frame. At most 1 tick, so a frame that arrives between the check above
@@ -258,6 +294,34 @@ esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint3
 
 /* ===================== frame for the model ===================== */
 
+// Bounds-checked SOF0 dimension parser (avoids unbounded reads in esp_jpeg_get_image_info).
+static bool parse_jpeg_sof0(const uint8_t *data, size_t size, uint16_t *w, uint16_t *h) {
+  if (!data || !w || !h || size < 4 || data[0] != 0xFF || data[1] != 0xD8) return false;
+  size_t ofs = 2;
+  while (ofs + 1 < size) {
+    if (data[ofs] != 0xFF) return false;
+    while (ofs < size && data[ofs] == 0xFF) ofs++;
+    if (ofs >= size) return false;
+    const uint8_t marker = data[ofs++];
+    if (marker == 0x00 || marker == 0xD9 || marker == 0xDA) return false;  // SOS/EOI before SOF0
+    if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;    // standalone marker
+    if (ofs + 2 > size) return false;
+    const size_t seg_len = ((size_t)data[ofs] << 8) | data[ofs + 1];
+    if (seg_len < 2 || ofs + seg_len > size) return false;
+    if (marker == 0xC0) {  // SOF0 baseline
+      if (seg_len < 7) return false;
+      const uint16_t ih = (uint16_t)(((uint16_t)data[ofs + 3] << 8) | data[ofs + 4]);
+      const uint16_t iw = (uint16_t)(((uint16_t)data[ofs + 5] << 8) | data[ofs + 6]);
+      if (iw == 0 || ih == 0) return false;
+      *w = iw;
+      *h = ih;
+      return true;
+    }
+    ofs += seg_len;
+  }
+  return false;
+}
+
 // Smallest decode (1/8, 1/4, 1/2, 1/1) that still gives at least 320x240, like the dataset
 static esp_jpeg_image_scale_t pick_scale(int w, int h) {
   if ((w >> 3) >= MIN_DECODE_W && (h >> 3) >= MIN_DECODE_H) return JPEG_IMAGE_SCALE_1_8;
@@ -266,11 +330,65 @@ static esp_jpeg_image_scale_t pick_scale(int w, int h) {
   return JPEG_IMAGE_SCALE_0;
 }
 
+#if USE_FUSED_ROM_JPEG
+typedef struct {
+  const uint8_t *data;
+  size_t size;
+  size_t pos;
+  gray_reduce_ctx_t *reduce;
+} fused_jpeg_ctx_t;
+
+// Reusable reducer state (safe: only app_task calls image_provider_get_gray).
+static gray_reduce_ctx_t s_gray_reduce;
+
+static UINT fused_jpeg_in_cb(JDEC *jd, BYTE *buff, UINT nbyte) {
+  fused_jpeg_ctx_t *ctx = (fused_jpeg_ctx_t *)jd->device;
+  if (!ctx || ctx->pos >= ctx->size) return 0;
+  size_t avail = ctx->size - ctx->pos;
+  size_t take = (nbyte < avail) ? (size_t)nbyte : avail;
+  if (buff) {
+    memcpy(buff, ctx->data + ctx->pos, take);
+  }
+  ctx->pos += take;
+  return (UINT)take;
+}
+
+static UINT fused_jpeg_out_cb(JDEC *jd, void *bitmap, JRECT *rect) {
+  fused_jpeg_ctx_t *ctx = (fused_jpeg_ctx_t *)jd->device;
+  if (!ctx || !ctx->reduce || !bitmap || !rect) return 0;
+  return gray_reduce_tile_rgb888(ctx->reduce, (const uint8_t *)bitmap,
+                                 (int)rect->left, (int)rect->top,
+                                 (int)rect->right, (int)rect->bottom) ? 1u : 0u;
+}
+
+// Attempts fused full-scale ROM TJpgDec -> center-crop -> box-average reduction.
+// Returns: ESP_OK on success, ESP_ERR_NOT_SUPPORTED to fall back to legacy path, ESP_FAIL on corrupt JPEG.
+static esp_err_t decode_gray_fused(const uint8_t *jpg, size_t len, int out_w, int out_h, uint8_t *out,
+                                   int *dec_w, int *dec_h) {
+  JDEC jdec;
+  fused_jpeg_ctx_t ctx = {.data = jpg, .size = len, .pos = 0, .reduce = &s_gray_reduce};
+  const JRESULT prep = jd_prepare(&jdec, fused_jpeg_in_cb, s_jpeg_work, sizeof(s_jpeg_work), &ctx);
+  if (prep != JDR_OK) return ESP_FAIL;
+
+  const int w = (int)jdec.width;
+  const int h = (int)jdec.height;
+  if (pick_scale(w, h) != JPEG_IMAGE_SCALE_0) return ESP_ERR_NOT_SUPPORTED;
+  if (!gray_reduce_init(&s_gray_reduce, w, h, out_w, out_h, out)) return ESP_ERR_NOT_SUPPORTED;
+
+  const JRESULT dec = jd_decomp(&jdec, fused_jpeg_out_cb, 0);
+  if (dec != JDR_OK || !gray_reduce_finish(&s_gray_reduce)) return ESP_FAIL;
+
+  *dec_w = w;
+  *dec_h = h;
+  return ESP_OK;
+}
+#endif
+
 esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
   static uint8_t *jpg = NULL;  // only the application task calls this
   static size_t jpg_cap = 0;
   static uint32_t seq = 0;
-  static uint8_t *rgb = NULL;  // decoded frame, RGB888
+  static uint8_t *rgb = NULL;  // decoded frame, RGB888 (legacy fallback path)
   static size_t rgb_cap = 0;
   static uint32_t timeouts = 0;
   static bool first_logged = false;
@@ -293,34 +411,59 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
   timeouts = 0;
 
   const int64_t t0 = esp_timer_get_time();
+  uint16_t raw_w = 0, raw_h = 0;
+  if (!parse_jpeg_sof0(jpg, len, &raw_w, &raw_h)) {
+    ESP_LOGW(TAG, "corrupt JPEG frame (%u bytes), skipped", (unsigned)len);
+    return ESP_FAIL;
+  }
+  const esp_jpeg_image_scale_t scale = pick_scale(raw_w, raw_h);
+#if USE_FUSED_ROM_JPEG
+  if (scale == JPEG_IMAGE_SCALE_0) {
+    int fused_w = 0, fused_h = 0;
+    const esp_err_t ferr = decode_gray_fused(jpg, len, out_w, out_h, out, &fused_w, &fused_h);
+    if (ferr == ESP_OK) {
+      if (!first_logged) {
+        first_logged = true;
+        const int S = (fused_w < fused_h) ? fused_w : fused_h;
+        ESP_LOGI(TAG, "first frame (fused): JPEG %u bytes, decoded %dx%d (1/1), crop %d -> %dx%d gray in %d ms",
+                 (unsigned)len, fused_w, fused_h, S, out_w, out_h,
+                 (int)((esp_timer_get_time() - t0) / 1000));
+      }
+      return ESP_OK;
+    }
+    if (ferr == ESP_FAIL) {
+      ESP_LOGW(TAG, "corrupt JPEG frame (%u bytes), skipped", (unsigned)len);
+      return ESP_FAIL;
+    }
+    /* ferr == ESP_ERR_NOT_SUPPORTED -> fall through to legacy general decode path */
+  }
+#endif
   esp_jpeg_image_cfg_t cfg = {
       .indata = jpg,
       .indata_size = len,
       .out_format = JPEG_IMAGE_FORMAT_RGB888,
-      .out_scale = JPEG_IMAGE_SCALE_0,
+      .out_scale = scale,
 #ifndef CONFIG_JD_FASTDECODE_TABLE
       .advanced = {.working_buffer = s_jpeg_work, .working_buffer_size = sizeof(s_jpeg_work)},
 #endif
   };
-  esp_jpeg_image_output_t info;
-  if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK) {
-    ESP_LOGW(TAG, "corrupt JPEG frame (%u bytes), skipped", (unsigned)len);
-    return ESP_FAIL;
-  }
-  cfg.out_scale = pick_scale(info.width, info.height);
-  if (esp_jpeg_get_image_info(&cfg, &info) != ESP_OK) return ESP_FAIL;
-  if (info.output_len > rgb_cap) {
+  const uint32_t sw = (uint32_t)raw_w >> cfg.out_scale;
+  const uint32_t sh = (uint32_t)raw_h >> cfg.out_scale;
+  if (sw == 0 || sh == 0 || sw > (SIZE_MAX / 3u) / sh) return ESP_FAIL;
+  const size_t need_bytes = (size_t)sw * (size_t)sh * 3u;
+  if (need_bytes > rgb_cap) {
     heap_caps_free(rgb);
-    rgb = psram_alloc(info.output_len);
-    rgb_cap = rgb ? info.output_len : 0;
+    rgb = psram_alloc(need_bytes);
+    rgb_cap = rgb ? need_bytes : 0;
     if (rgb == NULL) {
-      ESP_LOGE(TAG, "no memory for the decoded frame (%u bytes)", (unsigned)info.output_len);
+      ESP_LOGE(TAG, "no memory for the decoded frame (%u bytes)", (unsigned)need_bytes);
       return ESP_ERR_NO_MEM;
     }
   }
+  esp_jpeg_image_output_t info;
   cfg.outbuf = rgb;
   cfg.outbuf_size = rgb_cap;
-  if (esp_jpeg_decode(&cfg, &info) != ESP_OK) {
+  if (esp_jpeg_decode(&cfg, &info) != ESP_OK || info.width == 0 || info.height == 0) {
     ESP_LOGW(TAG, "JPEG decode failed (%u bytes), frame skipped", (unsigned)len);
     return ESP_FAIL;
   }
