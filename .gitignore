@@ -16,3 +16,5 @@ __pycache__/
 
 # Editor
 .vscode/
+# Private report material (draw.io figures, exports) - not tracked
+report_assets/
