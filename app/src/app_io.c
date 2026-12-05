@@ -312,18 +312,12 @@ static esp_err_t snap_model_handler(httpd_req_t *req) {
 
 static bool on_web_cmd(const char *cmd, void *ctx) {
   (void)ctx;
-  // Experiment buttons: flip/mirror the sensor at once (a short SCCB write), video and model input alike
-  if (strcmp(cmd, "vflip_on") == 0 || strcmp(cmd, "vflip_off") == 0) {
-    return app_camera_set_vflip(cmd[6] == 'o' && cmd[7] == 'n') == ESP_OK;
-  }
-  if (strcmp(cmd, "hmirror_on") == 0 || strcmp(cmd, "hmirror_off") == 0) {
-    return app_camera_set_hmirror(cmd[8] == 'o' && cmd[9] == 'n') == ESP_OK;
-  }
   static const struct { const char *name; io_cmd_t cmd; } MAP[] = {
       {"space", IO_CMD_SPACE}, {"del", IO_CMD_DELETE}, {"ok", IO_CMD_CONFIRM},
       {"clear", IO_CMD_CLEAR}, {"vi", IO_CMD_LANG_VI},  {"en", IO_CMD_LANG_EN},
       {"m_num", IO_CMD_MODE_NUM}, {"m_telex", IO_CMD_MODE_VI_TELEX}, {"m_vi", IO_CMD_MODE_VI},
-      {"m_en", IO_CMD_MODE_EN},
+      {"m_en", IO_CMD_MODE_EN}, {"vflip_on", IO_CMD_VFLIP_ON}, {"vflip_off", IO_CMD_VFLIP_OFF},
+      {"hmirror_on", IO_CMD_HMIRROR_ON}, {"hmirror_off", IO_CMD_HMIRROR_OFF},
   };
   for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
     if (strcmp(cmd, MAP[i].name) == 0) {
@@ -430,9 +424,11 @@ esp_err_t app_io_init(void) {
     err = web_ui_start(&uc);
     if (err == ESP_OK) {
       const httpd_uri_t snap_uri = {.uri = "/snap_model", .method = HTTP_GET, .handler = snap_model_handler};
-      err = web_ui_add_handler(&snap_uri);
-    }
-    if (err == ESP_OK) {
+      esp_err_t snap_err = web_ui_add_handler(&snap_uri);
+      if (snap_err != ESP_OK) {
+        ESP_LOGW(TAG, "failed to register /snap_model (%s): continuing without model snapshot",
+                 esp_err_to_name(snap_err));
+      }
       // Video viewers run on core 0 below the audio task, so speech is never starved
       web_ui_stream_config_t sc = WEB_UI_STREAM_DEFAULT_CONFIG(image_provider_get_jpeg);
       sc.port = APP_VIDEO_PORT;

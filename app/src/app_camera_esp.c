@@ -14,7 +14,6 @@ limitations under the License.
 ==============================================================================*/
 
 #include "app_camera_esp.h"
-#include "app_core.h"
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -35,16 +34,13 @@ static volatile bool s_vflip = APP_CAMERA_VFLIP;
 static volatile bool s_hmirror = APP_CAMERA_HMIRROR;
 
 #if ESP_CAMERA_SUPPORTED
+// Serializes init, deinit, and runtime orientation writes (deinit is only called from
+// capture_task itself or before capture_task starts, so it never races with esp_camera_fb_get).
 static StaticSemaphore_t s_cam_mtx_buf;
 static SemaphoreHandle_t s_cam_mtx = NULL;
-static portMUX_TYPE s_cam_init_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static void cam_lock(void) {
-  if (s_cam_mtx == NULL) {
-    portENTER_CRITICAL(&s_cam_init_mux);
-    if (s_cam_mtx == NULL) s_cam_mtx = xSemaphoreCreateMutexStatic(&s_cam_mtx_buf);
-    portEXIT_CRITICAL(&s_cam_init_mux);
-  }
+  if (s_cam_mtx == NULL) s_cam_mtx = xSemaphoreCreateMutexStatic(&s_cam_mtx_buf);
   xSemaphoreTake(s_cam_mtx, portMAX_DELAY);
 }
 
@@ -165,6 +161,7 @@ esp_err_t app_camera_deinit(void) {
 
 esp_err_t app_camera_set_vflip(bool on) {
 #if ESP_CAMERA_SUPPORTED
+  if (s_cam_mtx == NULL) return ESP_ERR_INVALID_STATE;
   cam_lock();
   sensor_t *s = esp_camera_sensor_get();
   if (s == NULL) {
@@ -178,7 +175,6 @@ esp_err_t app_camera_set_vflip(bool on) {
   }
   s_vflip = on;
   cam_unlock();
-  app_core_notify_input_changed();
   ESP_LOGW(TAG, "vertical flip set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_VFLIP,
            on == APP_CAMERA_VFLIP ? "" : ": the model input now differs from the default orientation");
   return ESP_OK;
@@ -192,6 +188,7 @@ bool app_camera_get_vflip(void) { return s_vflip; }
 
 esp_err_t app_camera_set_hmirror(bool on) {
 #if ESP_CAMERA_SUPPORTED
+  if (s_cam_mtx == NULL) return ESP_ERR_INVALID_STATE;
   cam_lock();
   sensor_t *s = esp_camera_sensor_get();
   if (s == NULL) {
@@ -205,7 +202,6 @@ esp_err_t app_camera_set_hmirror(bool on) {
   }
   s_hmirror = on;
   cam_unlock();
-  app_core_notify_input_changed();
   ESP_LOGW(TAG, "horizontal mirror set to %d from the web page (boot default %d)%s", (int)on, APP_CAMERA_HMIRROR,
            on == APP_CAMERA_HMIRROR ? "" : ": the model input now differs from the default orientation");
   return ESP_OK;

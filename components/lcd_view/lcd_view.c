@@ -148,29 +148,60 @@ static esp_err_t present(const uint16_t *img, int iw, int ih, const char *fps_te
 
 /* ===================== task ===================== */
 
+/* Bounds-checked SOF0 dimension parser (avoids unbounded reads in esp_jpeg_get_image_info). */
+static bool parse_jpeg_sof0(const uint8_t *data, size_t size, uint16_t *w, uint16_t *h)
+{
+    if (!data || !w || !h || size < 4 || data[0] != 0xFF || data[1] != 0xD8) return false;
+    size_t ofs = 2;
+    while (ofs + 1 < size) {
+        if (data[ofs] != 0xFF) return false;
+        while (ofs < size && data[ofs] == 0xFF) ofs++;
+        if (ofs >= size) return false;
+        const uint8_t marker = data[ofs++];
+        if (marker == 0x00 || marker == 0xD9 || marker == 0xDA) return false;
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
+        if (ofs + 2 > size) return false;
+        const size_t seg_len = ((size_t)data[ofs] << 8) | data[ofs + 1];
+        if (seg_len < 2 || ofs + seg_len > size) return false;
+        if (marker == 0xC0) {
+            if (seg_len < 7) return false;
+            const uint16_t ih = (uint16_t)(((uint16_t)data[ofs + 3] << 8) | data[ofs + 4]);
+            const uint16_t iw = (uint16_t)(((uint16_t)data[ofs + 5] << 8) | data[ofs + 6]);
+            if (iw == 0 || ih == 0) return false;
+            *w = iw;
+            *h = ih;
+            return true;
+        }
+        ofs += seg_len;
+    }
+    return false;
+}
+
 /* Decodes the JPEG to big-endian RGB565 at the scale that fits the screen into *img (grown when
  * needed, PSRAM preferred). */
 static esp_err_t decode(uint8_t *jpg, size_t len, uint8_t *work, uint16_t **img, size_t *img_cap,
                         esp_jpeg_image_output_t *info)
 {
+    uint16_t raw_w = 0, raw_h = 0;
+    if (!parse_jpeg_sof0(jpg, len, &raw_w, &raw_h)) return ESP_FAIL;
+
     esp_jpeg_image_cfg_t jc = {
         .indata = jpg,
         .indata_size = len,
         .out_format = JPEG_IMAGE_FORMAT_RGB565,
-        .out_scale = JPEG_IMAGE_SCALE_0,
+        .out_scale = pick_scale(raw_w, raw_h, st7735_width(s_lcd), st7735_height(s_lcd)),
         .flags = {.swap_color_bytes = 1},  /* the panel takes the high byte first */
         .advanced = {.working_buffer = work, .working_buffer_size = work ? JPEG_WORK_SIZE : 0},
     };
-    esp_err_t err = esp_jpeg_get_image_info(&jc, info);  /* the caller logs failures (rate-limited) */
-    if (err != ESP_OK) return err;
-    jc.out_scale = pick_scale(info->width, info->height, st7735_width(s_lcd), st7735_height(s_lcd));
-    err = esp_jpeg_get_image_info(&jc, info);
-    if (err != ESP_OK) return err;
-    if (info->output_len > *img_cap) {
+    const uint32_t sw = (uint32_t)raw_w >> jc.out_scale;
+    const uint32_t sh = (uint32_t)raw_h >> jc.out_scale;
+    if (sw == 0 || sh == 0 || sw > (SIZE_MAX / 2u) / sh) return ESP_FAIL;
+    const size_t need = (size_t)sw * (size_t)sh * 2u;
+    if (need > *img_cap) {
         heap_caps_free(*img);
-        *img = heap_caps_malloc_prefer(info->output_len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+        *img = heap_caps_malloc_prefer(need, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
                                        MALLOC_CAP_8BIT);
-        *img_cap = *img ? info->output_len : 0;
+        *img_cap = *img ? need : 0;
         if (*img == NULL) return ESP_ERR_NO_MEM;
     }
     jc.outbuf = (uint8_t *)*img;
@@ -274,12 +305,17 @@ esp_err_t lcd_view_start(const lcd_view_config_t *cfg)
     const size_t strip_bytes = (size_t)max_w * STRIP_ROWS * 2;
     s_cfg.panel.max_transfer = strip_bytes;
 
+    esp_err_t err = ESP_OK;
     for (int i = 0; i < 2; i++) {
         if (s_strip[i] == NULL) s_strip[i] = heap_caps_malloc(strip_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-        ESP_RETURN_ON_FALSE(s_strip[i], ESP_ERR_NO_MEM, TAG, "no DMA memory for the strips");
+        if (s_strip[i] == NULL) {
+            ESP_LOGE(TAG, "no DMA memory for the strips");
+            err = ESP_ERR_NO_MEM;
+            goto fail;
+        }
         s_ticket[i] = 0;
     }
-    esp_err_t err = st7735_init(&s_cfg.panel, &s_lcd);
+    err = st7735_init(&s_cfg.panel, &s_lcd);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "panel init failed: %s", esp_err_to_name(err));
         goto fail;

@@ -109,7 +109,9 @@ config CAMERA_PIN_HREF
 config CAMERA_PIN_PCLK
     depends on CAMERA_MODULE_CUSTOM
     int "PCLK pin"
+    range 0 48 if IDF_TARGET_ESP32S3
     range 0 39
+    default 13 if IDF_TARGET_ESP32S3
     default 22
     help
         Select Camera PCLK pin.

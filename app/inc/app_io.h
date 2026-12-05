@@ -58,6 +58,10 @@ typedef enum {
   IO_CMD_MODE_EN,        // English letters
   IO_CMD_LANG_VI,   // number mode: speak the digits in Vietnamese (folder 01)
   IO_CMD_LANG_EN,   // number mode: speak the digits in English (folder 02)
+  IO_CMD_VFLIP_ON,  // experiment: flip camera sensor vertically (serialized on app_task)
+  IO_CMD_VFLIP_OFF,
+  IO_CMD_HMIRROR_ON,
+  IO_CMD_HMIRROR_OFF,
 } io_cmd_t;
 
 typedef enum {

@@ -34,7 +34,8 @@ typedef enum {
   TEXT_FX_O_HORN,
   TEXT_FX_U_HORN,
   TEXT_FX_D_STROKE,
-  TEXT_FX_IGNORED,     // key had no effect (e.g. '5' in Telex with no vowel yet)
+  TEXT_FX_TONE_CLEARED, // repeated tone key removed the tone (e.g. second '5')
+  TEXT_FX_IGNORED,      // key had no effect (e.g. '5' in Telex with no vowel yet)
 } text_fx_t;
 
 void text_reset(void);                 // clear all text
