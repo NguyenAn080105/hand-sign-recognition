@@ -91,6 +91,136 @@ float sign_filter_renorm(float *p, int n, float min_mass)
     return s;
 }
 
+static int sf_find_label(const char *const *labels, int n, const char *name)
+{
+    if (!labels || !name) return -1;
+    for (int c = 0; c < n; c++) {
+        if (labels[c] && strcmp(labels[c], name) == 0) return c;
+    }
+    return -1;
+}
+
+static bool sf_is_letter(const char *s)
+{
+    return s && s[0] >= 'A' && s[0] <= 'Z' && s[1] == '\0';
+}
+
+static bool sf_is_digit(const char *s)
+{
+    return s && s[0] >= '0' && s[0] <= '9' && s[1] == '\0';
+}
+
+bool sf_mode_map_init(sf_mode_map_t *mm, const char *const *labels, int n, uint64_t cmd_mask)
+{
+    static const char *const PAIRS_1TO1[SF_NUM_1TO1_PAIRS][2] = {
+        {"D", "1"}, {"W", "6"}, {"O", "0"}, {"F", "9"}
+    };
+    static const char *const TWO_FINGER_LETS[SF_TWO_FINGER_N] = {"V", "U", "R", "K"};
+
+    if (!mm || !labels || n < 1 || n > SF_MAX_CLASSES) return false;
+    memset(mm, 0, sizeof(*mm));
+    mm->n = n;
+    mm->cmd_mask = cmd_mask;
+
+    for (int i = 0; i < SF_NUM_1TO1_PAIRS; i++) {
+        mm->pair_idx[i][0] = sf_find_label(labels, n, PAIRS_1TO1[i][0]);
+        mm->pair_idx[i][1] = sf_find_label(labels, n, PAIRS_1TO1[i][1]);
+    }
+    mm->idx_2 = sf_find_label(labels, n, "2");
+    for (int k = 0; k < SF_TWO_FINGER_N; k++) {
+        mm->two_let[k] = sf_find_label(labels, n, TWO_FINGER_LETS[k]);
+    }
+
+    for (int c = 0; c < n; c++) {
+        const char *lbl = labels[c];
+        if (!lbl) continue;
+        const bool let = sf_is_letter(lbl);
+        const bool dig = sf_is_digit(lbl);
+        const bool other = !let && !dig;  // control signs and NONE
+        const uint64_t bit = 1ULL << (unsigned)c;
+        if (other || dig) mm->allowed_mask[SF_MODE_NUM] |= bit;
+        if (other || let || strcmp(lbl, "5") == 0) mm->allowed_mask[SF_MODE_VI_TELEX] |= bit;
+        if (other || let) mm->allowed_mask[SF_MODE_VI] |= bit;
+        if (other || let) mm->allowed_mask[SF_MODE_EN] |= bit;
+    }
+    return true;
+}
+
+float sf_mode_apply(const sf_mode_map_t *mm, int mode, float *prob)
+{
+    if (!mm || !prob || mm->n < 1 || mm->n > SF_MAX_CLASSES || mode < 0 || mode >= SF_MODE_COUNT) {
+        return 0.0f;
+    }
+
+    float raw_cmd[SF_MAX_CLASSES];
+    for (int c = 0; c < mm->n; c++) {
+        prob[c] = (isfinite(prob[c]) && prob[c] > 0.0f) ? prob[c] : 0.0f;
+        raw_cmd[c] = prob[c];
+    }
+
+    // 1. Merge 1-to-1 look-alike pairs (D/1, W/6, O/0, F/9) into active mode's side
+    for (int i = 0; i < SF_NUM_1TO1_PAIRS; i++) {
+        const int L = mm->pair_idx[i][0];
+        const int D = mm->pair_idx[i][1];
+        if (L < 0 || D < 0) continue;
+        if (mode == SF_MODE_NUM) {
+            prob[D] += prob[L];
+            prob[L] = 0.0f;
+        } else {
+            prob[L] += prob[D];
+            prob[D] = 0.0f;
+        }
+    }
+
+    // 2. Disambiguate 2-finger upright signs:
+    //    - NUM mode: merge upright 2-finger letters (V, U) into digit '2'.
+    //    - Letter modes: distribute digit '2' proportionally across {V, U, R, K} when any 2-finger
+    //      letter has signal (>= SF_TWO_FINGER_MIN), so '2' reinforces U/R/K instead of blindly
+    //      boosting V; fall back to V when all 2-finger letters are at the quantization floor.
+    if (mm->idx_2 >= 0) {
+        if (mode == SF_MODE_NUM) {
+            for (int k = 0; k < 2; k++) {
+                const int lk = mm->two_let[k];
+                if (lk >= 0) {
+                    prob[mm->idx_2] += prob[lk];
+                    prob[lk] = 0.0f;
+                }
+            }
+        } else {
+            const float p2 = prob[mm->idx_2];
+            prob[mm->idx_2] = 0.0f;
+            if (p2 > 0.0f) {
+                float s_fam = 0.0f;
+                for (int k = 0; k < SF_TWO_FINGER_N; k++) {
+                    const int lk = mm->two_let[k];
+                    if (lk >= 0) s_fam += prob[lk];
+                }
+                if (s_fam >= SF_TWO_FINGER_MIN) {
+                    const float scale2 = p2 / s_fam;
+                    for (int k = 0; k < SF_TWO_FINGER_N; k++) {
+                        const int lk = mm->two_let[k];
+                        if (lk >= 0) prob[lk] += prob[lk] * scale2;
+                    }
+                } else if (mm->two_let[0] >= 0) {
+                    prob[mm->two_let[0]] += p2;
+                }
+            }
+        }
+    }
+
+    // 3. Zero classes outside the active mode and gate-renormalize while keeping raw command probs
+    const uint64_t allow = mm->allowed_mask[mode];
+    for (int c = 0; c < mm->n; c++) {
+        if ((allow & (1ULL << (unsigned)c)) == 0ULL) prob[c] = 0.0f;
+    }
+    const float mass = sign_filter_renorm(prob, mm->n, SF_MODE_MIN_MASS);
+    const uint64_t restore = mm->cmd_mask & allow;
+    for (int c = 0; c < mm->n; c++) {
+        if ((restore & (1ULL << (unsigned)c)) != 0ULL) prob[c] = raw_cmd[c];
+    }
+    return mass;
+}
+
 sf_event_t sign_filter_update(sign_filter_t *f, const float *prob, int64_t now_us, sf_status_t *out)
 {
     if (!f || !prob || f->n < 1 || f->n > SF_MAX_CLASSES) {

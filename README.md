@@ -10,8 +10,9 @@ and a web page that shows the result.
 - **Classes:** letters A-Y (no J, Z), digits 0-9, and the control signs `XAC_NHAN` (confirm word),
   `XOA` (delete), `KHOANG_TRANG` (space) and `NONE`.
 - **Four input modes**, chosen with the buttons on the web page (BOOT cycles through them, 1 to 4
-  beeps). Letters and digits never mix: the mode removes the other kind from the model output, so
-  look-alike signs such as V/2 (two fingers), W/6, O/0 and F/9 give the letter or the digit by mode.
+  beeps). Letters and digits never mix: the mode removes the other kind from the model output,
+  merging D/1, W/6, O/0 and F/9 by mode, merging V and U into 2 in number mode, and routing 2
+  proportionally across V/U/R/K (fallback V) in letter modes.
 
   | Mode | Accepts | Text | Voice |
   |---|---|---|---|
@@ -389,9 +390,10 @@ The firmware also starts an ESP-IDF console with the diagnostic commands `selfte
 ## Model
 
 `app/inc/model_data.h` is exported from the training notebook (MobileNetV1 0.25, 96x96, int8,
-currently `38cls_96px_1204_2220`: 38 classes, ~322 KB, 35 epochs, trained on all 3,156 cleaned
-OV3660 frames across 4 sessions plus cleaned Sign-MNIST/Digits; 99.94% int8 accuracy on the
-public test set and 100.0% int8 fit across all 38 OV3660 classes). To use a new model, replace this file; the class count, labels and input
+currently `38cls_96px_1206_1053`: 38 classes, ~322 KB, 28 epochs with AdamW + Dropout 0.42,
+trained on all 3,156 cleaned OV3660 frames across 4 sessions plus down-weighted cleaned
+Sign-MNIST/Digits; 91.76% int8 accuracy on the public test set and 98.67% int8 fit across all
+38 OV3660 classes). To use a new model, replace this file; the class count, labels and input
 quantization are read from it.
 
 ## License

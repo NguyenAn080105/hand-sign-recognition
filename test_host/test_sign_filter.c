@@ -179,6 +179,86 @@ int main(void)
     t += STEP_US;  // 255th miss -> RELEASE
     assert(sign_filter_update(&f, p, t, &st) == SF_EV_RELEASE);
 
-    printf("ALL 12 sign_filter TESTS (a..l) PASSED!\n");
+    // (m) sf_mode_map_t + sf_mode_apply: D/1 pair, proportional 2-finger routing (U/R/K vs V),
+    //     min_mass=0.25f mode renorm, and raw command probability preservation
+    static const char *const LABELS[N_CLS] = {
+        "A","B","C","D","E","F","G","H","I","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y",
+        "0","1","2","3","4","5","6","7","8","9","XAC_NHAN","XOA","KHOANG_TRANG","NONE"
+    };
+    uint64_t cmd_m = (1ULL << IDX_OK) | (1ULL << IDX_DEL) | (1ULL << IDX_SPACE);
+    sf_mode_map_t mm;
+    assert(sf_mode_map_init(&mm, LABELS, N_CLS, cmd_m));
+
+    // m1: D + 1 merges into D in letter modes and into 1 in NUM mode
+    memset(p, 0, sizeof(p));
+    p[3] = 0.22f;   // D
+    p[25] = 0.48f;  // 1
+    p[IDX_NONE] = 0.30f;
+    float m1 = sf_mode_apply(&mm, SF_MODE_VI_TELEX, p);
+    assert(fabsf(m1 - 1.0f) < 1e-4f);
+    assert(fabsf(p[3] - 0.70f) < 1e-4f && p[25] == 0.0f);
+
+    memset(p, 0, sizeof(p));
+    p[3] = 0.42f;   // D
+    p[25] = 0.30f;  // 1
+    p[IDX_NONE] = 0.28f;
+    assert(fabsf(sf_mode_apply(&mm, SF_MODE_NUM, p) - 1.0f) < 1e-4f);
+    assert(fabsf(p[25] - 0.72f) < 1e-4f && p[3] == 0.0f);
+
+    // m2: '2' reinforces U (not stolen by V!) when U > V; falls back to V when 2-finger letters < 5%
+    memset(p, 0, sizeof(p));
+    p[19] = 0.26f;  // U
+    p[20] = 0.04f;  // V
+    p[26] = 0.40f;  // 2
+    p[32] = 0.20f;  // 8 (zeroed in TELEX -> mass = 0.80 -> renorm!)
+    p[IDX_NONE] = 0.10f;
+    float m2 = sf_mode_apply(&mm, SF_MODE_VI_TELEX, p);
+    assert(fabsf(m2 - 0.80f) < 1e-4f);
+    assert(p[19] > 0.75f && p[20] < 0.15f);
+
+    memset(p, 0, sizeof(p));
+    p[9] = 0.004f;  // K = 1 int8 LSB noise (< SF_TWO_FINGER_MIN)
+    p[26] = 0.65f;  // 2
+    p[IDX_NONE] = 0.346f;
+    sf_mode_apply(&mm, SF_MODE_EN, p);
+    assert(fabsf(p[20] - 0.65f) < 1e-4f && fabsf(p[9] - 0.004f) < 1e-4f);
+
+    // m3: T at 24% raw with digit '8' eating 65% (mass = 0.35 >= 0.25) renormalizes cleanly;
+    //     pure '4' noise at 89% (mass = 0.11 < 0.25) refuses to renormalize; command XOA is never inflated
+    memset(p, 0, sizeof(p));
+    p[18] = 0.24f;  // T
+    p[32] = 0.65f;  // 8
+    p[IDX_DEL] = 0.06f;
+    p[IDX_NONE] = 0.05f;
+    float m3 = sf_mode_apply(&mm, SF_MODE_VI_TELEX, p);
+    assert(fabsf(m3 - 0.35f) < 1e-4f);
+    assert(fabsf(p[18] - (0.24f / 0.35f)) < 1e-4f);
+    assert(fabsf(p[IDX_DEL] - 0.06f) < 1e-5f);  // raw command probability preserved!
+
+    memset(p, 0, sizeof(p));
+    p[28] = 0.89f;  // 4
+    p[1] = 0.03f;   // B
+    p[IDX_NONE] = 0.08f;
+    float m4 = sf_mode_apply(&mm, SF_MODE_EN, p);
+    assert(fabsf(m4 - 0.11f) < 1e-4f);
+    assert(fabsf(p[1] - 0.03f) < 1e-5f);  // NOT inflated!
+
+    // m5: If V is absent from model labels and 2-finger signal < 5%, '2' is NOT routed into U
+    static const char *const LABELS_NO_V[N_CLS] = {
+        "A","B","C","D","E","F","G","H","I","K","L","M","N","O","P","Q","R","S","T","U","_","W","X","Y",
+        "0","1","2","3","4","5","6","7","8","9","XAC_NHAN","XOA","KHOANG_TRANG","NONE"
+    };
+    sf_mode_map_t mm_nov;
+    assert(sf_mode_map_init(&mm_nov, LABELS_NO_V, N_CLS, cmd_m));
+    assert(mm_nov.two_let[0] == -1 && mm_nov.two_let[1] == 19);
+    memset(p, 0, sizeof(p));
+    p[19] = 0.01f;  // U < SF_TWO_FINGER_MIN (0.05f)
+    p[26] = 0.80f;  // 2
+    p[IDX_NONE] = 0.19f;
+    float m5 = sf_mode_apply(&mm_nov, SF_MODE_EN, p);
+    assert(fabsf(m5 - 0.20f) < 1e-4f);
+    assert(fabsf(p[19] - 0.01f) < 1e-5f);  // U untouched below min_mass & without V!
+
+    printf("ALL 13 sign_filter TESTS (a..m) PASSED!\n");
     return 0;
 }

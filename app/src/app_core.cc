@@ -4,8 +4,9 @@
  * The model is MobileNetV1 0.25 (model_data.h, 96x96 grayscale). Four input modes (digits,
  * Vietnamese Telex, Vietnamese letters, English letters) are chosen on the web page or cycled with
  * the BOOT button. Letters and digits never mix: the mode removes the other kind from the model
- * output, so the look-alike pairs V/2, W/6, O/0 and F/9 give the letter in a letter mode and the
- * digit in the number mode. Predictions are debounced, every
+ * output, merging 1-to-1 pairs (D/1, W/6, O/0, F/9) by mode, merging V and U into 2 in number
+ * mode, and distributing 2 proportionally across {V, U, R, K} (fallback V) in letter modes.
+ * Predictions are debounced, every
  * accepted sign is spoken on a MAX98357A speaker from the clips on the microSD card (a beep when
  * the clip is missing), and the text is shown on a web page (see app_io.c).
  *
@@ -39,6 +40,12 @@
 #include "model_data.h"
 #include "sign_filter.h"
 static_assert(MODEL_NUM_CLASSES <= SF_MAX_CLASSES, "model exceeds sign_filter capacity");
+static_assert((int)TEXT_MODE_NUM == SF_MODE_NUM &&
+              (int)TEXT_MODE_VI_TELEX == SF_MODE_VI_TELEX &&
+              (int)TEXT_MODE_VI == SF_MODE_VI &&
+              (int)TEXT_MODE_EN == SF_MODE_EN &&
+              (int)TEXT_MODE_COUNT == SF_MODE_COUNT,
+              "text_mode_t enum out of sync with sf_mode_map_t");
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
@@ -64,7 +71,6 @@ const char *const TAG = "app_core";
 
 constexpr size_t TENSOR_ARENA_BYTES = 600 * 1024;  // allocated in PSRAM
 constexpr size_t WORD_BUF_BYTES = 100;
-constexpr int NUM_PAIRS = 4;
 constexpr int MAX_OPS = 20;
 
 constexpr int64_t STATUS_PERIOD_US = 15 * 1000 * 1000;  // link and heap status interval
@@ -110,9 +116,7 @@ int s_skip_frames = 0;  // frames to discard after a camera orientation change (
 
 // Indices of the special classes (looked up by label, -1 if the model lacks them)
 int s_idx_none = -1, s_idx_ok = -1, s_idx_del = -1, s_idx_space = -1;
-const char *const PAIR_LABELS[NUM_PAIRS][2] = {{"V", "2"}, {"W", "6"}, {"O", "0"}, {"F", "9"}};
-int s_pair_idx[NUM_PAIRS][2];
-bool s_allowed[TEXT_MODE_COUNT][MODEL_NUM_CLASSES];  // classes accepted in each mode
+sf_mode_map_t s_mode_map;
 float s_prob[MODEL_NUM_CLASSES];
 
 unsigned s_accepted = 0;
@@ -149,10 +153,12 @@ int find_label(const char *name) {
   return -1;
 }
 
-bool is_letter(int c) { return MODEL_LABELS[c][1] == 0 && MODEL_LABELS[c][0] >= 'A' && MODEL_LABELS[c][0] <= 'Z'; }
-bool is_digit(int c) { return MODEL_LABELS[c][1] == 0 && MODEL_LABELS[c][0] >= '0' && MODEL_LABELS[c][0] <= '9'; }
-
 void build_tables() {
+  static const char *const PAIR_NAMES[SF_NUM_1TO1_PAIRS][2] = {
+      {"D", "1"}, {"W", "6"}, {"O", "0"}, {"F", "9"}
+  };
+  static const char *const TWO_NAMES[SF_TWO_FINGER_N] = {"V", "U", "R", "K"};
+
   s_idx_none = find_label("NONE");
   s_idx_ok = find_label("XAC_NHAN");
   s_idx_del = find_label("XOA");
@@ -162,28 +168,32 @@ void build_tables() {
   if (s_idx_del < 0) ESP_LOGW(TAG, "label XOA not found in model: delete sign disabled");
   if (s_idx_space < 0) ESP_LOGW(TAG, "label KHOANG_TRANG not found in model: space sign disabled");
 
-  for (int i = 0; i < NUM_PAIRS; i++) {
-    for (int j = 0; j < 2; j++) {
-      s_pair_idx[i][j] = find_label(PAIR_LABELS[i][j]);
-      if (s_pair_idx[i][j] < 0) {
-        ESP_LOGW(TAG, "label %s not found in model: pair %s/%s is not merged by mode",
-                 PAIR_LABELS[i][j], PAIR_LABELS[i][0], PAIR_LABELS[i][1]);
-      }
-    }
-  }
-  // Letters and digits never mix: letter modes accept only letters, the number mode only digits.
-  // Single exception: in Telex the 5 sign is the dot-below key (J is a motion sign, not in the model).
-  for (int c = 0; c < MODEL_NUM_CLASSES; c++) {
-    bool other = !is_letter(c) && !is_digit(c);  // control signs and NONE are always accepted
-    s_allowed[TEXT_MODE_NUM][c] = other || is_digit(c);
-    s_allowed[TEXT_MODE_VI_TELEX][c] = other || is_letter(c) || !strcmp(MODEL_LABELS[c], "5");
-    s_allowed[TEXT_MODE_VI][c] = other || is_letter(c);
-    s_allowed[TEXT_MODE_EN][c] = other || is_letter(c);
-  }
   uint64_t cmd_mask = 0;
   if (s_idx_ok >= 0 && s_idx_ok < 64) cmd_mask |= (1ULL << (unsigned)s_idx_ok);
   if (s_idx_space >= 0 && s_idx_space < 64) cmd_mask |= (1ULL << (unsigned)s_idx_space);
   if (s_idx_del >= 0 && s_idx_del < 64) cmd_mask |= (1ULL << (unsigned)s_idx_del);
+
+  if (!sf_mode_map_init(&s_mode_map, MODEL_LABELS, MODEL_NUM_CLASSES, cmd_mask)) {
+    ESP_LOGE(TAG, "sf_mode_map_init failed for %d classes", MODEL_NUM_CLASSES);
+  } else {
+    for (int i = 0; i < SF_NUM_1TO1_PAIRS; i++) {
+      for (int j = 0; j < 2; j++) {
+        if (s_mode_map.pair_idx[i][j] < 0) {
+          ESP_LOGW(TAG, "label %s not found in model: pair %s/%s is not merged by mode",
+                   PAIR_NAMES[i][j], PAIR_NAMES[i][0], PAIR_NAMES[i][1]);
+        }
+      }
+    }
+    if (s_mode_map.idx_2 < 0) {
+      ESP_LOGW(TAG, "label 2 not found in model: 2-finger mode routing disabled");
+    }
+    for (int k = 0; k < SF_TWO_FINGER_N; k++) {
+      if (s_mode_map.two_let[k] < 0) {
+        ESP_LOGW(TAG, "label %s not found in model: 2-finger routing skips %s", TWO_NAMES[k], TWO_NAMES[k]);
+      }
+    }
+  }
+
   sign_filter_cfg_t fcfg;
   sign_filter_default_cfg(&fcfg);
   if (!sign_filter_init(&s_filt, &fcfg, MODEL_NUM_CLASSES, s_idx_none, cmd_mask)) {
@@ -193,25 +203,10 @@ void build_tables() {
            s_idx_none, s_idx_ok, s_idx_del, s_idx_space);
 }
 
-// Merge the probabilities of ambiguous pairs into the letter (text modes) or the digit
-// (number mode), then zero the classes that are not allowed in this mode and gate-renormalize
+// Merge look-alike letter/digit probabilities for active mode, zero disallowed classes, and
+// gate-renormalize while keeping raw command probabilities un-inflated.
 void apply_mode(text_mode_t m) {
-  for (int i = 0; i < NUM_PAIRS; i++) {
-    int L = s_pair_idx[i][0], D = s_pair_idx[i][1];
-    if (L < 0 || D < 0) continue;
-    if (m == TEXT_MODE_NUM) { s_prob[D] += s_prob[L]; s_prob[L] = 0; }
-    else { s_prob[L] += s_prob[D]; s_prob[D] = 0; }
-  }
-  for (int c = 0; c < MODEL_NUM_CLASSES; c++)
-    if (!s_allowed[m][c]) s_prob[c] = 0;
-  // Preserve raw command probabilities so mode renormalization never inflates XOA/XAC_NHAN/KHOANG_TRANG.
-  const float raw_ok = (s_idx_ok >= 0) ? s_prob[s_idx_ok] : 0.0f;
-  const float raw_del = (s_idx_del >= 0) ? s_prob[s_idx_del] : 0.0f;
-  const float raw_space = (s_idx_space >= 0) ? s_prob[s_idx_space] : 0.0f;
-  s_last_mass = sign_filter_renorm(s_prob, MODEL_NUM_CLASSES, 0.5f);
-  if (s_idx_ok >= 0) s_prob[s_idx_ok] = raw_ok;
-  if (s_idx_del >= 0) s_prob[s_idx_del] = raw_del;
-  if (s_idx_space >= 0) s_prob[s_idx_space] = raw_space;
+  s_last_mass = sf_mode_apply(&s_mode_map, (int)m, s_prob);
 }
 
 // Clip for an accepted sign that was typed: what the key did in Telex (W -> "ư", S -> "dấu sắc",
@@ -728,7 +723,8 @@ void app_loop(void) {
     }
   }
 
-  publish(c1 == s_idx_none ? "" : MODEL_LABELS[c1], p1);
+  const bool has_pred = (s_last_mass > 0.0f) && (p1 > 0) && (c1 != s_idx_none);
+  publish(has_pred ? MODEL_LABELS[c1] : "", has_pred ? p1 : 0);
 
   if (t2 - s_last_status > STATUS_PERIOD_US) {  // periodic supervision report
     s_last_status = t2;
