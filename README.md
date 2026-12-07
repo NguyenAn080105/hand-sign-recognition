@@ -390,11 +390,12 @@ The firmware also starts an ESP-IDF console with the diagnostic commands `selfte
 ## Model
 
 `app/inc/model_data.h` is exported from the training notebook (MobileNetV1 0.25, 96x96, int8,
-currently `38cls_96px_1206_1053`: 38 classes, ~322 KB, 28 epochs with AdamW + Dropout 0.42,
-trained on all 3,156 cleaned OV3660 frames across 4 sessions plus down-weighted cleaned
-Sign-MNIST/Digits; 91.76% int8 accuracy on the public test set and 98.67% int8 fit across all
-38 OV3660 classes). To use a new model, replace this file; the class count, labels and input
-quantization are read from it.
+currently `38cls_96px_1206_2306`: 38 classes, ~322 KB, 30 epochs with Teacher-Student DKD +
+Spatial Attention + SupCon + ASAM + STE QAT-Head and FACT/background-polarity randomization on
+all 3,156 cleaned OV3660 frames across 4 sessions plus cleaned Sign-MNIST/Digits; 96.23% int8
+accuracy on the public test set and 97.81% int8 fit across all 4 OV3660 sessions / 99.91% across
+the 3 horizontal-camera sessions). To use a new model, replace this file; the class count, labels
+and input quantization are read from it.
 
 ## License
 
