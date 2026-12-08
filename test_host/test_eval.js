@@ -1,0 +1,469 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const {inflateSync} = require('node:zlib');
+
+const root = path.join(__dirname, '..');
+const source = fs.readFileSync(path.join(root, 'app/web/eval.js'), 'utf8');
+const page = fs.readFileSync(path.join(root, 'app/src/app_io.c'), 'utf8');
+const metadata = {
+  boot: 'cafe12ab', labels: ['A', 'B', 'NONE'], raw_scale: 0.00390625, fw: 'host', built: 'today',
+  model_bytes: 42, model_crc32: '00000000',
+  filter: {enter_pct: 55, stay_pct: 45, margin_pct: 10, hold_ms: 600, cmd_enter_pct: 70, cmd_hold_ms: 800, alpha_pct: 50},
+};
+const gray = Buffer.from(Uint8Array.from({length: 96 * 96}, (_, i) => i & 255));
+const jpg = Buffer.from([255, 216, 255, 217]);
+
+function frame(sq, gen, overrides = {}) {
+  return {
+    sq, gen, mi: 1, t: sq, mass: 10000, c1: 0, p1: 56, c2: 1, p2: 6, c: -1,
+    held: 0, miss: 0, ev: '', lat: -1, e1: 55, e2: 6, cap: 31, inf: 43, jl: jpg.length,
+    raw: '902000', ema: [[0, 5460, 55], [1, 625, 6]], ...overrides,
+  };
+}
+
+async function browser(blockStorage = true, ignoreSyntheticDownload = false) {
+  const elements = Object.fromEntries(['ew', 'ex', 'em', 'nd', 'ns', 'ed', 'es', 'eu', 'ez', 'edl'].map(
+    id => [id, {value: '', options: [], add(o) { this.options.push(o); }}]));
+  elements.ex.options.push({value: ''});
+  elements.ew.value = 'nguyen';
+  const storage = new Map(blockStorage ? [] : [['handsign.eval.tester', 'Linh']]);
+  const view = {elements, storage, metadata, ring: [], requests: [], downloads: [], missing: new Set(), corrupt: new Set(),
+                blobs: new Map(), revoked: [], syntheticClicks: 0};
+  const listeners = new Map();
+  let nextUrl = 0;
+  const link = elements.edl;
+  const download = () => view.downloads.push({file: link.download, blob: view.blobs.get(link.href)});
+  Object.assign(link, {
+    hidden: true,
+    removeAttribute(name) { assert.equal(name, 'href'); delete this.href; },
+    click() {
+      view.syntheticClicks++;
+      this.onclick({isTrusted: false});
+      if (!ignoreSyntheticDownload) download();
+    },
+    tap() { this.onclick({isTrusted: true}); download(); },
+  });
+  const context = vm.createContext({
+    $: id => elements[id], S: null, evalState() {}, Blob, AbortController, TextEncoder, TextDecoder,
+    Option: class { constructor(text, value) { this.text = text; this.value = value; } },
+    prompt: () => { assert.fail('export opened a modal'); },
+    setInterval(fn) { view.tick = async () => { fn(); await new Promise(setImmediate); }; },
+    setTimeout() {}, clearTimeout() {}, addEventListener(type, fn) { listeners.set(type, fn); },
+    get localStorage() {
+      if (blockStorage) throw new Error('storage is blocked');
+      return {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)};
+    },
+    URL: {
+      createObjectURL(blob) {
+        const url = 'blob:host-test-' + nextUrl++;
+        view.blobs.set(url, blob);
+        return url;
+      },
+      revokeObjectURL(url) {
+        assert(view.blobs.delete(url));
+        view.revoked.push(url);
+      },
+    },
+    async fetch(request) {
+      assert(request.startsWith('/'), 'offline requests use same-origin paths');
+      view.requests.push(request);
+      const url = new URL(request, 'http://192.168.4.1'), q = url.searchParams;
+      const reply = (data, status = 200) => ({
+        ok: status === 200, status, async arrayBuffer() { return Uint8Array.from(data).buffer; },
+      });
+      const json = obj => reply(Buffer.from(JSON.stringify(obj)));
+      if (request === '/eval') return json(view.metadata);
+      const boot = q.get('boot');
+      assert.match(boot, /^[0-9a-f]{8}$/);
+      if (boot !== view.metadata.boot) return reply([], 409);
+      if (url.pathname === '/eval') {
+        const n = Number(q.get('n')), upto = Number(q.get('upto'));
+        assert.equal(n, 24);
+        assert(upto > 0);
+        const frames = view.ring.slice(-48).filter(f => f.sq <= upto).slice(-n);
+        if (view.nextState) view.state(view.nextState);
+        if (view.rebootAfterFrames) {
+          Object.assign(view, view.rebootAfterFrames);
+          view.rebootAfterFrames = null;
+        }
+        return json({boot, frames});
+      }
+      assert.equal(url.pathname, '/eval_img');
+      const sq = Number(q.get('sq'));
+      if (view.missing.has(sq) || !view.ring.slice(-48).some(f => f.sq === sq)) return reply([], 404);
+      if (view.corrupt.has(sq)) return reply(gray);
+      return reply(Buffer.concat([gray, jpg]));
+    },
+  });
+  vm.runInContext(source.replace('  load();', '  globalThis.zipForTest = zip; globalThis.logForTest = log;\n  load();'), context);
+  await new Promise(setImmediate);
+  view.state = s => { context.S = s; context.evalState(); };
+  view.warnsOnExit = () => {
+    let prevented = false;
+    listeners.get('beforeunload')({preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  view.zip = context.zipForTest;
+  view.log = context.logForTest;
+  assert.equal(elements.ex.options.length, metadata.labels.length + 1);
+  return view;
+}
+
+function crc32(bytes) {
+  let crc = -1;
+  for (const value of bytes) {
+    crc ^= value;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  return (crc ^ -1) >>> 0;
+}
+
+function unzipStored(zip) {
+  const end = zip.length - 22, files = new Map();
+  assert.equal(zip.readUInt32LE(end), 0x06054b50);
+  const count = zip.readUInt16LE(end + 10);
+  assert.equal(zip.readUInt16LE(end + 8), count);
+  const dirStart = zip.readUInt32LE(end + 16);
+  assert.equal(dirStart + zip.readUInt32LE(end + 12), end);
+  let dir = dirStart, nextOffset = 0;
+  for (let i = 0; i < count; i++) {
+    assert.equal(zip.readUInt32LE(dir), 0x02014b50);
+    assert.equal(zip.readUInt16LE(dir + 8) & 0x0800, 0x0800, 'Central Directory UTF-8 EFS bit must be set');
+    assert.equal(zip.readUInt16LE(dir + 10), 0);
+    const len = zip.readUInt32LE(dir + 24), nameLen = zip.readUInt16LE(dir + 28);
+    const off = zip.readUInt32LE(dir + 42);
+    const name = zip.toString('utf8', dir + 46, dir + 46 + nameLen);
+    assert.equal(off, nextOffset);
+    assert.equal(zip.readUInt32LE(off), 0x04034b50);
+    assert.equal(zip.readUInt16LE(off + 6) & 0x0800, 0x0800, 'Local Header UTF-8 EFS bit must be set');
+    assert.equal(zip.readUInt16LE(off + 8), 0);
+    assert.equal(zip.readUInt16LE(off + 26), nameLen);
+    assert.equal(zip.toString('utf8', off + 30, off + 30 + nameLen), name);
+    const data = zip.subarray(off + 30 + nameLen, off + 30 + nameLen + len);
+    const crc = crc32(data);
+    assert.equal(zip.readUInt32LE(dir + 16), crc);
+    assert.equal(zip.readUInt32LE(off + 14), crc);
+    assert.equal(zip.readUInt32LE(off + 18), len);
+    assert.equal(zip.readUInt32LE(off + 22), len);
+    files.set(name, data);
+    nextOffset = off + 30 + nameLen + len;
+    dir += 46 + nameLen;
+  }
+  assert.equal(dir, end);
+  assert.equal(nextOffset, dirStart);
+  assert.equal(files.size, count);
+  return files;
+}
+
+function verifyPng(png) {
+  assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const chunks = [];
+  for (let off = 8; off < png.length;) {
+    const size = png.readUInt32BE(off);
+    const chunk = png.subarray(off + 4, off + 8 + size);
+    assert.equal(png.readUInt32BE(off + 8 + size), crc32(chunk));
+    chunks.push([chunk.toString('ascii', 0, 4), chunk.subarray(4)]);
+    off += size + 12;
+  }
+  assert.deepEqual(chunks.map(([type]) => type), ['IHDR', 'IDAT', 'IEND']);
+  assert.deepEqual(chunks[0][1], Buffer.from([0, 0, 0, 96, 0, 0, 0, 96, 8, 0, 0, 0, 0]));
+  const rows = inflateSync(chunks[1][1]); // also checks the zlib Adler-32
+  assert.equal(rows.length, 96 * 97);
+  for (let y = 0; y < 96; y++) {
+    assert.equal(rows[y * 97], 0);
+    assert.deepEqual(rows.subarray(y * 97 + 1, y * 97 + 97), gray.subarray(y * 96, y * 96 + 96));
+  }
+}
+
+async function verifyRebootAndWebView() {
+  const b = await browser(true, true), ui = b.elements;
+  const state = (boot, sq, mi = 1) => ({boot, sq, gen: 1, mi, st: 'ready', last: 'A', pct: 56, vf: 0, hm: 0});
+  b.ring = [frame(1200, 1), frame(1201, 1)];
+  b.state(state(metadata.boot, 1200));
+  ui.ex.value = 'A';
+  await ui.es.onclick();
+  assert.equal(ui.ns.textContent, 1);
+  assert.deepEqual(b.requests.filter(url => url.startsWith('/eval_img')),
+    ['/eval_img?sq=1200&boot=' + metadata.boot]);
+
+  const next = {...metadata, boot: 'deadbeef', fw: 'rebooted', raw_scale: 0.002,
+                labels: ['A', 'B', 'NONE', '4', '5', 'XOA']};
+  b.state(state(metadata.boot, 1201));
+  b.rebootAfterFrames = {metadata: next, ring: [frame(1201, 1)]};
+  await ui.ed.onclick();
+  assert(b.requests.includes('/eval_img?sq=1201&boot=' + metadata.boot));
+  assert.match(ui.em.textContent, /board vừa khởi động lại/);
+  assert.equal(b.log.length, 1);
+  const beforeMetadataConflict = b.requests.length;
+  await ui.ed.onclick();
+  assert.deepEqual(b.requests.slice(beforeMetadataConflict), ['/eval?n=24&upto=1201&boot=' + metadata.boot]);
+  assert.match(ui.em.textContent, /board vừa khởi động lại/);
+  assert.equal(b.log.length, 1);
+
+  b.ring = [frame(1, 1, {mi: 0, c1: 4, c2: 3, raw: '102000109000'})];
+  b.state(state(next.boot, 1));
+  assert(ui.ed.disabled && ui.es.disabled);
+  await b.tick();
+  assert.equal(b.requests.filter(url => url === '/eval').length, 2);
+  assert.equal(ui.ex.options.length, next.labels.length + 1);
+  const option = value => ui.ex.options.find(o => o.value === value);
+  assert(option('4').disabled);
+  assert.equal(option('5').disabled, false);
+  assert(!ui.ed.disabled && !ui.es.disabled);
+
+  ui.ex.value = 'A';
+  b.state(state(next.boot, 1, 0)); // /state updated before the selector's 300 ms timer
+  assert.equal(option('A').disabled, false);
+  const beforeModeChange = b.requests.length;
+  await ui.ed.onclick();
+  await ui.es.onclick();
+  assert.match(ui.em.textContent, /phù hợp với chế độ hiện tại/);
+  assert.equal(b.requests.length, beforeModeChange);
+  await b.tick();
+  assert(option('A').disabled);
+  assert.equal(option('4').disabled, false);
+  assert.equal(option('5').disabled, false);
+  assert.equal(ui.ex.value, '');
+  ui.ex.value = '5';
+  await ui.ed.onclick();
+  assert.equal(ui.nd.textContent, 1);
+  assert.equal(ui.ns.textContent, 1);
+  assert(b.requests.includes('/eval?n=24&upto=1&boot=' + next.boot));
+  assert(b.requests.includes('/eval_img?sq=1&boot=' + next.boot));
+
+  ui.ez.onclick();
+  assert.equal(b.syntheticClicks, 1);
+  assert.equal(b.downloads.length, 0);
+  assert.equal(ui.edl.hidden, false);
+  assert.match(ui.em.textContent, /ZIP đã sẵn sàng.*Tải ZIP/);
+  assert(b.warnsOnExit());
+  const oldLink = ui.edl.href;
+  ui.ez.onclick();
+  assert.equal(b.syntheticClicks, 2);
+  assert.deepEqual(b.revoked, [oldLink]);
+  assert(!b.blobs.has(oldLink));
+  assert(b.warnsOnExit());
+  ui.edl.tap();
+  assert.equal(b.downloads.length, 1);
+  assert.equal(b.warnsOnExit(), false);
+  assert.match(ui.em.textContent, /Đã chọn tải/);
+
+  const files = unzipStored(Buffer.from(await b.downloads[0].blob.arrayBuffer()));
+  const [first, second] = files.get('events.jsonl').toString().trim().split('\n').map(JSON.parse);
+  assert.deepEqual([first.boot, first.shown.seq, second.boot, second.shown.seq], [metadata.boot, 1200, next.boot, 1]);
+  assert.equal(first.images.length, 1);
+  assert.deepEqual(first.images[0].roles, ['click', 'best', 'wrong']);
+  assert.equal(first.images[0].role, 'click');
+  assert.equal(second.images[0].boot, next.boot);
+  assert.match(first.images[0].model_png, /_bcafe12ab_sq1200\.png$/);
+  assert.match(second.images[0].model_png, /_bdeadbeef_sq1\.png$/);
+  assert.equal(files.size, 7); // three documents and one image pair per rating
+  const session = JSON.parse(files.get('session.json'));
+  assert.equal(session.boots[metadata.boot].raw_scale, metadata.raw_scale);
+  assert.equal(session.boots[next.boot].raw_scale, next.raw_scale);
+
+  const activeLink = ui.edl.href;
+  ui.eu.onclick();
+  assert.equal(ui.edl.hidden, true);
+  assert.deepEqual(b.revoked, [oldLink, activeLink]);
+  assert(b.warnsOnExit());
+}
+
+async function main() {
+  assert.match(page, /#ew\{width:8ch\}/);
+  assert.match(page, /id=\\"ew\\" value=\\"nguyen\\"/);
+  assert.match(page, /Xuất ZIP<\/button><a id=\\"edl\\" hidden>Tải ZIP<\/a><\/div>/);
+  assert.doesNotMatch(source, /\bprompt\s*\(/);
+
+  const b = await browser(), ui = b.elements;
+  const sq = 2 ** 32, gen = 4;
+  const state = (seq, generation = gen) => ({sq: seq, gen: generation, boot: metadata.boot, st: 'ready',
+                                               mi: 1, last: 'B', pct: 65, vf: 1, hm: 0});
+  b.ring = Array.from({length: 48}, (_, i) => frame(sq + i - 23, gen - 2, {ev: 'ACC', c: 0}));
+  b.ring[21] = frame(sq - 2, gen - 1, {mi: 2, ev: 'ACC', c: 0});
+  b.ring[22] = frame(sq - 1, gen, {raw: '901000'});
+  b.ring[23] = frame(sq, gen, {ev: 'ACC', c: 1, c1: 1, c2: 0, raw: '10bd00', lat: 1});
+  b.state(state(sq));
+  ui.ex.value = 'A';
+  await ui.ed.onclick();
+  assert.equal(b.log.length, 0);
+  assert.match(ui.em.textContent, /board nhận ra B/);
+
+  // When the expected class was also accepted earlier in the window, Đúng stays allowed.
+  b.ring[22] = frame(sq - 1, gen, {ev: 'ACC', c: 0, raw: '901000'});
+  b.nextState = state(sq + 24, gen + 1); // a newer /state arrives while the rating awaits /eval
+  await ui.ed.onclick();
+  b.nextState = null;
+  assert.equal(ui.nd.textContent, 1);
+  assert(b.requests.includes('/eval?n=24&upto=' + sq + '&boot=' + metadata.boot));
+  assert(b.requests.includes('/eval_img?sq=' + (sq - 1) + '&boot=' + metadata.boot));
+
+  b.state(state(sq));
+  await ui.ed.onclick();
+  assert.equal(ui.nd.textContent, 1);
+  assert.match(ui.em.textContent, /đợi khung hình mới/);
+
+  b.ring[24] = frame(sq + 1, gen, {ev: 'HOLD', c: 0, raw: '901000', lat: 1});
+  b.ring[25] = frame(sq + 2, gen, {ev: 'REL', c: 0, raw: '101000', lat: 1, e1: 48});
+  b.state(state(sq + 2));
+  b.missing.add(sq + 1);
+  await ui.es.onclick();
+  assert.match(ui.em.textContent, new RegExp('ảnh khung ' + (sq + 1) + ' đã bị ghi đè'));
+  assert.equal(ui.ns.textContent, 0);
+  b.missing.clear();
+  b.corrupt.add(sq + 1);
+  await ui.es.onclick();
+  assert.match(ui.em.textContent, /sai kích thước/);
+  assert.equal(ui.ns.textContent, 0);
+  b.corrupt.clear();
+  await ui.es.onclick();
+  assert.equal(ui.ns.textContent, 1);
+  ui.eu.onclick();
+  assert.equal(ui.ns.textContent, 0);
+  await ui.es.onclick(); // restores the dropped attempt from the last retained cutoff
+  assert.equal(ui.ns.textContent, 1);
+
+  b.state(state(0, gen + 1));
+  assert(ui.ed.disabled && ui.es.disabled);
+  await ui.ed.onclick();
+  assert.match(ui.em.textContent, /chưa có trong log/);
+  b.state({...state(sq + 3, gen + 1), st: 'camera'});
+  assert(ui.ed.disabled && ui.es.disabled);
+  const beforeInvalid = b.requests.length;
+  await ui.es.onclick();
+  b.state(null);
+  assert(ui.ed.disabled && ui.es.disabled);
+  await ui.ed.onclick();
+  assert.equal(b.requests.length, beforeInvalid);
+  b.state(state(sq + 3, gen + 1));
+  assert(!ui.ed.disabled && !ui.es.disabled);
+  await ui.ed.onclick();
+  assert.match(ui.em.textContent, /khác cấu hình/);
+  b.ring = Array.from({length: 48}, (_, i) => frame(sq + 4 + i, gen + 1));
+  await ui.ed.onclick();
+  assert.match(ui.em.textContent, /đã bị ghi đè/);
+
+  ui.ew.value = '  ';
+  ui.ew.oninput(); // storage disabled
+  ui.ez.onclick();
+  assert.equal(b.downloads.length, 1); // synchronous in the click, with prompt unavailable
+  assert(b.warnsOnExit());
+  assert.match(b.downloads[0].file, /^danhgia_nguyen_.*\.zip$/);
+  const files = unzipStored(Buffer.from(await b.downloads[0].blob.arrayBuffer()));
+  const [first, second] = files.get('events.jsonl').toString().trim().split('\n').map(JSON.parse);
+  assert.deepEqual([first.verdict, first.expected, first.recognized, first.accepted, first.latched, first.gen],
+    ['dung', 'A', 'B', 'B', 'B', gen]);
+  assert.deepEqual(first.frames.map(f => f.seq), [sq - 1, sq]);
+  assert(first.frames.every(f => f.gen === gen));
+  assert.deepEqual(first.frames[0].raw_top5_pct, [['A', 56.3], ['B', 6.3], ['NONE', 0]]);
+  assert.deepEqual([second.verdict, second.recognized, second.accepted, second.latched], ['sai', 'A', null, 'B']);
+  assert.deepEqual(second.frames.map(f => f.seq), [sq + 1, sq + 2]);
+  assert.deepEqual(second.images.map(p => [p.seq, p.role, p.roles]),
+    [[sq + 2, 'click', ['click', 'wrong']], [sq + 1, 'best', ['best']]]);
+  assert.equal(JSON.parse(files.get('session.json')).raw_scale, 0.00390625);
+  assert.match(files.get('summary_report.txt').toString(), /đã ngừng giữ trước khi chấp nhận \(REL\).*55%/);
+  for (const entry of [first, second]) for (const {model_png, camera_jpg} of entry.images) {
+    verifyPng(files.get(model_png));
+    assert.deepEqual(files.get(camera_jpg), jpg);
+  }
+
+  const date = new Date();
+  assert.throws(() => b.zip(Array(65535), date), /65534/);
+  const member = length => ({length});
+  assert.throws(() => b.zip([['a', member(2 ** 32)]], date), /Một tệp vượt/);
+  assert.throws(() => b.zip([['a', member(0xffffffff - 99)]], date), /Phiên đánh giá vượt/);
+  const saved = b.log.slice();
+  b.log.push(...Array(32767).fill(saved[0]));
+  ui.ez.onclick();
+  assert.match(ui.em.textContent, /65534.*đánh giá vẫn được giữ/);
+  assert.equal(b.log.length, 32769);
+  assert.equal(b.downloads.length, 1);
+
+  const utf8Zip = unzipStored(Buffer.from(await b.zip([['báo_cáo_đánh_giá.txt', Buffer.from('ok')]], date).arrayBuffer()));
+  assert.equal(utf8Zip.get('báo_cáo_đánh_giá.txt').toString('utf8'), 'ok');
+
+  const stored = await browser(false);
+  assert.equal(stored.elements.ew.value, 'Linh');
+  stored.elements.ew.value = 'Phương';
+  stored.elements.ew.oninput();
+  assert.equal(stored.storage.get('handsign.eval.tester'), 'Phương');
+
+  // Changing #ew between ratings keeps each event's own tester and folds Đ/đ -> D/d in the ZIP name.
+  const multi = await browser();
+  const mui = multi.elements;
+  multi.ring = [frame(10, 1), frame(11, 1)];
+  mui.ex.value = 'A';
+  mui.ew.value = 'Đạt';
+  multi.state({boot: metadata.boot, sq: 10, gen: 1, mi: 1, st: 'ready', last: 'A', pct: 56, vf: 1, hm: 0});
+  await mui.ed.onclick();
+  mui.ew.value = 'đức';
+  multi.state({boot: metadata.boot, sq: 11, gen: 1, mi: 1, st: 'ready', last: 'A', pct: 56, vf: 1, hm: 0});
+  await mui.es.onclick();
+  mui.ew.value = 'khac'; // edited right before export: must not retroactively alter prior ratings
+  mui.ez.onclick();
+  assert.match(multi.downloads[0].file, /^danhgia_Dat_duc_\d{8}_\d{4}\.zip$/);
+  const mfiles = unzipStored(Buffer.from(await multi.downloads[0].blob.arrayBuffer()));
+  const [m1, m2] = mfiles.get('events.jsonl').toString().trim().split('\n').map(JSON.parse);
+  assert.deepEqual([m1.tester, m2.tester], ['Đạt', 'đức']);
+  assert.equal(JSON.parse(mfiles.get('session.json')).tester, 'Đạt, đức');
+  assert.match(mfiles.get('summary_report.txt').toString(), /Người thử: Đạt, đức \|/);
+
+  // Clicking Sai when expected=NONE and board also saw NONE must be rejected without logging.
+  multi.ring.push(frame(12, 1, {c1: 2, p1: 0, c2: 0, p2: 0, raw: '0000ff', ema: [[2, 9900, 99]]}));
+  mui.ex.value = 'NONE';
+  multi.state({boot: metadata.boot, sq: 12, gen: 1, mi: 1, st: 'ready', last: '', pct: 0, vf: 1, hm: 0});
+  await mui.es.onclick();
+  assert.equal(multi.log.length, 2);
+  assert.match(mui.em.textContent, /board cũng không thấy ký hiệu nào/);
+
+  // Clicking Đúng with stale #ex='A' and no ACC when frames show NONE or B must be rejected without fetching images.
+  const reqBeforeF08 = multi.requests.filter(u => u.startsWith('/eval_img')).length;
+  multi.ring.push(frame(13, 1, {c1: 2, p1: 0, c2: 0, p2: 0, raw: '0000ff', ema: [[2, 9900, 99]]}));
+  mui.ex.value = 'A';
+  multi.state({boot: metadata.boot, sq: 13, gen: 1, mi: 1, st: 'ready', last: '', pct: 0, vf: 1, hm: 0});
+  await mui.ed.onclick();
+  assert.equal(multi.log.length, 2);
+  assert.match(mui.em.textContent, /board nhận ra Không có tay/);
+
+  multi.ring.push(frame(14, 1, {c1: 1, p1: 60, c2: 0, p2: 5, raw: '109900', ema: [[1, 6000, 60]]}));
+  multi.state({boot: metadata.boot, sq: 14, gen: 1, mi: 1, st: 'ready', last: 'B', pct: 60, vf: 1, hm: 0});
+  await mui.ed.onclick();
+  assert.equal(multi.log.length, 2);
+  assert.match(mui.em.textContent, /board nhận ra B/);
+  assert.equal(multi.requests.filter(u => u.startsWith('/eval_img')).length, reqBeforeF08);
+
+  await verifyRebootAndWebView();
+
+  const fixtureIdx = process.argv.indexOf('--c-fixture');
+  if (fixtureIdx >= 0 && process.argv[fixtureIdx + 1]) {
+    const fix = JSON.parse(fs.readFileSync(process.argv[fixtureIdx + 1], 'utf8'));
+    const cMeta = JSON.parse(fix.meta_raw), cReply = JSON.parse(fix.frames_raw);
+    const cb = await browser();
+    cb.metadata = cMeta;
+    cb.ring = cReply.frames;
+    cb.state({boot: cMeta.boot, sq: 2, gen: 3, st: 'ready', mi: 1, last: 'A', pct: 48, vf: 1, hm: 0});
+    await cb.tick();
+    cb.elements.ex.value = 'A';
+    await cb.elements.es.onclick();
+    assert.equal(cb.elements.ns.textContent, 1);
+    cb.elements.ez.onclick();
+    const cZip = unzipStored(Buffer.from(await cb.downloads[0].blob.arrayBuffer()));
+    const cEv = JSON.parse(cZip.get('events.jsonl').toString().trim());
+    assert.equal(cEv.boot, '13572468');
+    assert.equal(cEv.frames.length, 2);
+    assert.equal(cEv.frames[0].event, 'HOLD');
+    assert.equal(cEv.frames[1].latched, null);
+    assert.equal(cEv.frames[1].event_class, null);
+    assert.deepEqual(cEv.frames[0].ema_rounded_pct, {A: 55, B: 12});
+  }
+  console.log('eval.js offline rating, evidence, PNG and ZIP tests passed');
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

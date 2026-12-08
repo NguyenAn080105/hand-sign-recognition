@@ -105,6 +105,8 @@ typedef struct {
   int last_pct;
   unsigned accepted;
   float cam_fps;        // frames per second delivered by the camera
+  uint64_t seq;         // sequence of this inference, 0 if unavailable
+  uint64_t gen;         // input generation of this state
 } io_view_t;
 void app_io_publish(const io_view_t *v);
 

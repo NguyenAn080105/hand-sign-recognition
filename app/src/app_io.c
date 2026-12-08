@@ -9,11 +9,13 @@
  */
 #include "app_io.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
@@ -25,6 +27,7 @@
 #include "lcd_view.h"
 #include "audio_player.h"
 #include "audio_tracks.h"
+#include "eval_log.h"
 #include "sd_audio.h"
 #include "web_ui.h"
 #include "wifi_link.h"
@@ -195,6 +198,10 @@ static const char PAGE[] =
 "#box{position:absolute;border:2px solid #ffd166;box-sizing:border-box;pointer-events:none}"
 "#inp{width:144px;height:144px;image-rendering:pixelated;border-radius:8px;background:#000;filter:grayscale(1)}"
 ".cap{font-size:13px;color:#9fb3a8;margin-top:4px}"
+"select,#ew{font-size:16px;background:#1a2320;color:#e8efe9;border:0;border-radius:6px;padding:4px}"
+"#ew{width:8ch}"
+"#edl{color:#e8efe9;background:#24312c;border-radius:8px;padding:6px 10px;font-size:14px}"
+"button:disabled{opacity:.5}#em{white-space:pre-line}"
 "</style></head><body>"
 "<h3>Nhận diện ngôn ngữ ký hiệu tay – ESP32-S3</h3>"
 "<div class=\"row\"><span class=\"tag\">Trạng thái: <b id=\"s\">-</b></span></div>"
@@ -225,13 +232,21 @@ static const char PAGE[] =
 "<button onclick=\"c('del')\">Xoá 1 ký tự</button>"
 "<button onclick=\"c('ok')\">Chốt từ</button>"
 "<button class=\"alt\" onclick=\"c('clear')\">Xoá hết</button></div>"
+/* Rating of the recognition, handled by app/web/eval.js */
+"<div class=\"row\"><span class=\"tag\">Đang thử: <select id=\"ex\"><option value=\"\">-</option></select></span>"
+"<button id=\"ed\" disabled>Đúng</button><button id=\"es\" class=\"alt\" disabled>Sai</button>"
+"<span class=\"tag\">Đúng <b id=\"nd\">0</b> · Sai <b id=\"ns\">0</b></span>"
+"<button class=\"sm\" id=\"eu\" disabled>Bỏ lần cuối</button>"
+"<input id=\"ew\" value=\"nguyen\" maxlength=\"48\" aria-label=\"Tên người thử\">"
+"<button class=\"sm\" id=\"ez\" disabled>Xuất ZIP</button><a id=\"edl\" hidden>Tải ZIP</a></div>"
+"<div class=\"cap\" id=\"em\">Chọn ký hiệu đang làm rồi bấm Đúng hoặc Sai.</div>"
 "<script>"
 "const $=i=>document.getElementById(i);"
 "const ST={ready:['Sẵn sàng','ok'],boot:['Đang khởi động...','wait'],camera:['Đang chờ camera...','wait'],fault:['Lỗi: model không chạy','err']};"
 "function c(x){fetch('/cmd?c='+x)}"
 "let VF=null,HM=null;function vf(){if(VF!==null)c(VF?'vflip_off':'vflip_on')}"
 "function hm(){if(HM!==null)c(HM?'hmirror_off':'hmirror_on')}"
-"async function u(){try{const r=await fetch('/state');const s=await r.json();"
+"let S=null,evalState=()=>{};async function u(){try{const r=await fetch('/state');const s=await r.json();"
 "const st=ST[s.st]||[s.st||'-',''];$('s').textContent=st[0];$('s').className=st[1];"
 "$('f').textContent=s.fps;"
 "VF=!!s.vf;$('vb').textContent='Lật dọc: '+(VF?'BẬT':'TẮT')+(s.vf==s.vf0?' (mặc định)':'');"
@@ -243,8 +258,8 @@ static const char PAGE[] =
 "$('gv').textContent=s.lang=='en'?'English':'Tiếng Việt';$('lg').style.display=s.mi==0?'':'none';"
 "$('lv').className=s.lang=='vi'?'on':'';$('le').className=s.lang=='en'?'on':'';"
 "$('t').textContent=s.text;$('w').textContent=s.word;$('m').textContent=s.mode;"
-"$('l').textContent=s.last||'-';$('p').textContent=s.last?s.pct+'%':'';$('n').textContent=s.n;}"
-"catch(e){$('s').textContent='Mất kết nối';$('s').className='err';}"
+"$('l').textContent=s.last||'-';$('p').textContent=s.last?s.pct+'%':'';$('n').textContent=s.n;S=s;}"
+"catch(e){S=null;$('s').textContent='Mất kết nối';$('s').className='err';}evalState();"
 "setTimeout(u,300)}u();"
 /* Camera: MJPEG stream from port 81 (reconnects after an error). The yellow box is the square the
  * model sees; the canvas copies that square at the model resolution, in gray, every 150 ms. */
@@ -258,7 +273,7 @@ static const char PAGE[] =
 "b.left=(w-q)/2/w*100+'%';b.width=q/w*100+'%';b.top=(h-q)/2/h*100+'%';b.height=q/h*100+'%';"
 "try{cx.drawImage(im,(w-q)/2,(h-q)/2,q,q,0,0,96,96)}catch(e){}},150);"
 "go();"
-"</script></body></html>";
+"</script><script src=\"/eval.js\"></script></body></html>";
 
 static esp_err_t snap_model_handler(httpd_req_t *req) {
   enum { W = 96, H = 96, HDR = 14 + 40 + 256 * 4, IMG = W * H, TOTAL = HDR + IMG };
@@ -348,14 +363,20 @@ void app_io_publish(const io_view_t *v) {
   web_ui_json_str(l, sizeof(l), v->last);
   int len = snprintf(buf, sizeof(buf),
                      "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"mi\":%d,\"lang\":%s,\"last\":%s,\"pct\":%d,"
-                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d}",
+                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"sq\":%" PRIu64 ",\"gen\":%" PRIu64 ",\"boot\":\"%08x\"}",
                      s, t, w, m, v->mode_id, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
-                     (int)app_camera_get_vflip(), APP_CAMERA_VFLIP, (int)app_camera_get_hmirror(), APP_CAMERA_HMIRROR);
+                     (int)app_camera_get_vflip(), APP_CAMERA_VFLIP, (int)app_camera_get_hmirror(), APP_CAMERA_HMIRROR,
+                     v->seq, v->gen, (unsigned)eval_log_boot_id());
   if (len < 0 || (size_t)len >= sizeof(buf)) {
     ESP_LOGW(TAG, "web state truncated (len=%d)", len);
     return;
   }
-  (void)web_ui_set_state(buf);  // skipped if a request is reading it; the next frame publishes again
+  esp_err_t err = web_ui_set_state(buf);
+  // A busy /state read may skip a normal frame. Retry invalidation so the old sequence cannot persist.
+  while (v->seq == 0 && err == ESP_ERR_TIMEOUT) {
+    vTaskDelay(1);
+    err = web_ui_set_state(buf);
+  }
 }
 
 /* ================= Display ================= */
@@ -429,6 +450,8 @@ esp_err_t app_io_init(void) {
         ESP_LOGW(TAG, "failed to register /snap_model (%s): continuing without model snapshot",
                  esp_err_to_name(snap_err));
       }
+      const esp_err_t eval_err = eval_log_register_web();
+      if (eval_err != ESP_OK) ESP_LOGW(TAG, "rating endpoints: %s", esp_err_to_name(eval_err));
       // Video viewers run on core 0 below the audio task, so speech is never starved
       web_ui_stream_config_t sc = WEB_UI_STREAM_DEFAULT_CONFIG(image_provider_get_jpeg);
       sc.port = APP_VIDEO_PORT;

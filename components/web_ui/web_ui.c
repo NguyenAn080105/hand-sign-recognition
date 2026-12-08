@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -14,6 +15,12 @@
 static const char *TAG = "web_ui";
 
 #define CMD_MAX 16
+#define HTTP_SOCKET_BUDGET 15
+#define HTTP_SERVER_SOCKETS 3
+#define HTTP_STREAM_CLIENTS 4
+#define HTTP_PAGE_CLIENTS (HTTP_SOCKET_BUDGET - 2 * HTTP_SERVER_SOCKETS - HTTP_STREAM_CLIENTS)
+
+_Static_assert(HTTP_SOCKET_BUDGET < CONFIG_LWIP_MAX_SOCKETS, "leave a socket outside the HTTP budget");
 
 static httpd_handle_t s_srv;
 static web_ui_config_t s_cfg;
@@ -77,6 +84,8 @@ esp_err_t web_ui_start(const web_ui_config_t *cfg)
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.server_port = cfg->port;
+    hc.max_open_sockets = HTTP_PAGE_CLIENTS;
+    hc.max_uri_handlers = 10;
     if (cfg->task_stack > hc.stack_size) hc.stack_size = cfg->task_stack;
     hc.lru_purge_enable = true;   /* free old sockets when the page is reloaded often */
     esp_err_t err = httpd_start(&s_srv, &hc);
@@ -200,11 +209,12 @@ esp_err_t web_ui_stream_start(const web_ui_stream_config_t *cfg)
     ESP_RETURN_ON_FALSE(s_stream_srv == NULL, ESP_ERR_INVALID_STATE, TAG, "stream already started");
     ESP_RETURN_ON_FALSE(cfg && cfg->source && cfg->max_viewers > 0, ESP_ERR_INVALID_ARG, TAG, "invalid config");
     s_scfg = *cfg;
+    if (s_scfg.max_viewers >= HTTP_STREAM_CLIENTS) s_scfg.max_viewers = HTTP_STREAM_CLIENTS - 1;
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.server_port = cfg->port;
     hc.ctrl_port += 1;           /* the page server uses the default control port */
-    hc.max_open_sockets = cfg->max_viewers + 2;
+    hc.max_open_sockets = HTTP_STREAM_CLIENTS;
     hc.send_wait_timeout = 5;    /* drop a viewer that stopped reading */
     hc.lru_purge_enable = false; /* never close a running video to make room */
     ESP_RETURN_ON_ERROR(httpd_start(&s_stream_srv, &hc), TAG, "stream server start failed");
@@ -216,7 +226,7 @@ esp_err_t web_ui_stream_start(const web_ui_stream_config_t *cfg)
         return err;
     }
     ESP_LOGI(TAG, "video stream on port %u (/stream, up to %u viewers)", (unsigned)cfg->port,
-             (unsigned)cfg->max_viewers);
+             (unsigned)s_scfg.max_viewers);
     return ESP_OK;
 }
 

@@ -26,6 +26,7 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -36,6 +37,7 @@
 #include "app_text.h"
 #include "audio_player.h"
 #include "audio_tracks.h"
+#include "eval_log.h"
 #include "image_provider.h"
 #include "model_data.h"
 #include "sign_filter.h"
@@ -112,6 +114,7 @@ uint32_t s_frame_log_count = 0;
 sign_filter_t s_filt;
 float s_last_mass = 1.0f;
 std::atomic<bool> s_input_changed{false};
+uint64_t s_input_gen = 0;  // advanced by the application task on each input reset
 int s_skip_frames = 0;  // frames to discard after a camera orientation change (flushes 2-deep FB pipeline)
 
 // Indices of the special classes (looked up by label, -1 if the model lacks them)
@@ -236,13 +239,20 @@ const char *state_tag(sys_state_t s) {  // keys understood by the web page
   }
 }
 
-void publish(const char *last, int pct) {
+void publish(uint64_t seq, uint64_t gen, const char *last = "", int pct = 0) {
   char word[WORD_BUF_BYTES];
   text_current_word(word, sizeof(word));
   const io_view_t v = {state_tag(s_state), text_committed(), word, text_mode_name(text_get_mode()),
                        (int)text_get_mode(), voice_en() ? "en" : "vi", last, pct, s_accepted,
-                       image_provider_fps()};
+                       image_provider_fps(), seq, gen};
   app_io_publish(&v);
+}
+
+void reset_input_filter() {
+  sign_filter_reset(&s_filt);
+  ++s_input_gen;
+  ESP_LOGI(TAG, "FILT ev=RST");
+  publish(0, s_input_gen);
 }
 
 void log_text(const char *event) {
@@ -269,23 +279,20 @@ void set_language(bool en) {
   ESP_LOGI(TAG, "number voice: %s", en ? "English (folder 02)" : "Vietnamese (folder 01)");
 }
 
-bool do_camera_command(io_cmd_t c) {
+void do_camera_command(io_cmd_t c) {
   if (c == IO_CMD_VFLIP_ON || c == IO_CMD_VFLIP_OFF) {
     const bool on = (c == IO_CMD_VFLIP_ON);
     if (on != app_camera_get_vflip() && app_camera_set_vflip(on) == ESP_OK) {
       s_skip_frames = 2;
       app_core_notify_input_changed();
-      return true;
     }
   } else if (c == IO_CMD_HMIRROR_ON || c == IO_CMD_HMIRROR_OFF) {
     const bool on = (c == IO_CMD_HMIRROR_ON);
     if (on != app_camera_get_hmirror() && app_camera_set_hmirror(on) == ESP_OK) {
       s_skip_frames = 2;
       app_core_notify_input_changed();
-      return true;
     }
   }
-  return false;
 }
 
 void do_command(io_cmd_t c) {
@@ -384,6 +391,52 @@ int top2(int *top1_pct, int *second_cls, int *second_pct) {
   return b1;
 }
 
+// Starts the log behind the Đúng / Sai ratings of the web page (optional: a failure is only logged)
+void start_eval_log() {
+  eval_info_t info = {};
+  info.labels = MODEL_LABELS;
+  info.num_classes = MODEL_NUM_CLASSES;
+  info.raw_scale = s_output->params.scale;
+  info.model_bytes = (uint32_t)g_model_len;
+  info.model_crc32 = esp_rom_crc32_le(0, g_model, (uint32_t)g_model_len);
+  info.filter = s_filt.cfg;
+  const esp_err_t err = eval_log_init(&info);
+  if (err != ESP_OK) ESP_LOGW(TAG, "rating log unavailable: %s", esp_err_to_name(err));
+}
+
+// Keeps the frame that was just recognized for the ratings. Only reads the results.
+uint64_t record_frame(int64_t t0, int64_t t1, int64_t t2, int c1, int p1, int c2, int p2, sf_event_t ev,
+                      const sf_status_t &st, uint64_t gen) {
+  static eval_frame_t f;  // only the application task records
+  for (int c = 0; c < MODEL_NUM_CLASSES; c++) {
+    const float ema = s_filt.ema[c];
+    f.raw[c] = (uint8_t)(s_output->data.int8[c] - s_output->params.zero_point);
+    f.ema[c] = (uint16_t)lroundf(ema * 10000.0f);
+    f.ema_rounded[c] = (uint8_t)(ema >= 1.0f ? 100 : (int)(ema * 100.0f + 0.5f));
+  }
+  f.gen = gen;
+  f.t_ms = (uint32_t)(t2 / 1000);
+  f.capture_ms = (uint16_t)((t1 - t0) / 1000);
+  f.infer_ms = (uint16_t)((t2 - t1) / 1000);
+  f.mode = (uint8_t)text_get_mode();
+  f.mass = (uint16_t)lroundf(s_last_mass * 10000.0f);
+  f.top_cls[0] = (int8_t)c1;
+  f.top_cls[1] = (int8_t)c2;
+  f.top_pct[0] = (uint8_t)p1;
+  f.top_pct[1] = (uint8_t)p2;
+  f.event = (uint8_t)ev;
+  f.cls = (int8_t)st.cls;
+  f.ema_pct[0] = st.p1_pct;
+  f.ema_pct[1] = st.p2_pct;
+  f.held_ms = st.held_us / 1000U;
+  f.miss = st.miss;
+  f.latched = (int8_t)(s_filt.latched ? s_filt.last_accepted : -1);
+  const uint8_t *jpeg = nullptr;
+  size_t jpeg_len = 0;
+  (void)image_provider_last_jpeg(&jpeg, &jpeg_len);
+  return eval_log_push(&f, s_gray, jpeg, jpeg_len);
+}
+
 // Registers one op and fails the enclosing function if the registration is rejected
 #define ADD_OP(call)                                       \
   do {                                                     \
@@ -478,6 +531,7 @@ esp_err_t check_model() {
   }
   const int ms = (int)((esp_timer_get_time() - t0) / 1000);
   build_tables();
+  start_eval_log();
   selftest_report("model", ST_PASS, "%d classes, arena %u KB, test inference %d ms", MODEL_NUM_CLASSES,
                   (unsigned)((s_interp->arena_used_bytes() + 512) / 1024), ms);
   return ESP_OK;
@@ -558,7 +612,7 @@ void become_ready() {
            selftest_count(ST_WARN), APP_AP_IP, APP_AP_SSID, APP_AP_PASS);
   ESP_LOGI(TAG, "BOOT button switches mode (1 beep NUM, 2 TELEX, 3 VI, 4 EN), mode=%s",
            mode_tag(text_get_mode()));
-  publish("", 0);
+  publish(0, s_input_gen);
 }
 
 }  // namespace
@@ -580,7 +634,7 @@ esp_err_t app_init(void) {
   // 2. Button, SD card, WiFi, web (each reports its own result)
   esp_err_t err = app_io_init();
   if (err != ESP_OK && first_err == ESP_OK) first_err = err;
-  publish("", 0);  // the page shows "starting" while the model and the camera are checked
+  publish(0, s_input_gen);  // the page shows "starting" while the model and the camera are checked
 
   // 3. Model and camera: both are needed to recognize signs
   const esp_err_t model_err = check_model();
@@ -593,14 +647,14 @@ esp_err_t app_init(void) {
   if (model_err != ESP_OK || s_gray == nullptr) {
     s_state = SYS_FAULT;
     ESP_LOGE(TAG, "===== SYSTEM FAULT ===== recognition disabled, see the self-test above");
-    publish("", 0);
+    publish(0, s_input_gen);
     return model_err != ESP_OK ? model_err : ESP_ERR_NO_MEM;
   }
   if (cam_err != ESP_OK) {
     s_state = SYS_WAIT_CAMERA;
     s_next_camera_check = esp_timer_get_time() + CAMERA_RETRY_US;
     ESP_LOGW(TAG, "===== WAITING FOR CAMERA ===== retry every %d s", (int)(CAMERA_RETRY_US / 1000000));
-    publish("", 0);
+    publish(0, s_input_gen);
     return cam_err;
   }
   become_ready();
@@ -610,19 +664,16 @@ esp_err_t app_init(void) {
 void app_loop(void) {
   if (s_state != SYS_READY) {
     // Keep camera orientation controls working even in SYS_FAULT (live preview still runs).
-    bool cam_changed = false;
     io_cmd_t c;
     for (int n = 0; n < MAX_CMDS_PER_LOOP && (c = app_io_get_cmd()) != IO_CMD_NONE; n++) {
-      if (do_camera_command(c)) cam_changed = true;
+      do_camera_command(c);
     }
-    if (cam_changed) publish("", 0);
-  }
-  if (s_state == SYS_FAULT) {
-    publish("", 0);  // periodically refresh /state (e.g. if an orientation update hit a busy mutex)
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    return;
-  }
-  if (s_state != SYS_READY) {  // SYS_WAIT_CAMERA: check the camera again from time to time
+    publish(0, s_input_gen);
+    if (s_state == SYS_FAULT) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      return;
+    }
+    // SYS_WAIT_CAMERA: check the camera again from time to time.
     if (esp_timer_get_time() >= s_next_camera_check) {
       if (check_camera(true) == ESP_OK) {
         become_ready();
@@ -645,12 +696,13 @@ void app_loop(void) {
   }
   if (app_io_button_pressed()) next_mode();
   if (s_input_changed.exchange(false, std::memory_order_acq_rel)) {
-    sign_filter_reset(&s_filt);
-    ESP_LOGI(TAG, "FILT ev=RST");
+    reset_input_filter();
   }
+  const uint64_t gen = s_input_gen;
 
   const int64_t t0 = esp_timer_get_time();
   if (image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray) != ESP_OK) {
+    publish(0, s_input_gen);
     vTaskDelay(RETRY_DELAY_TICKS);  // the provider logs the failure and supervises the camera
     s_last_idle_yield_us = esp_timer_get_time();
     return;
@@ -664,6 +716,7 @@ void app_loop(void) {
   quantize_input(s_gray);
   const int64_t t1 = esp_timer_get_time();
   if (s_interp->Invoke() != kTfLiteOk) {
+    publish(0, s_input_gen);
     s_invoke_failures++;
     if (should_log(s_invoke_failures)) {
       ESP_LOGE(TAG, "inference failed (consecutive failures=%u)", (unsigned)s_invoke_failures);
@@ -702,8 +755,7 @@ void app_loop(void) {
 
   // Discard this in-flight frame if mode/orientation changed while capturing or inferring.
   if (s_input_changed.exchange(false, std::memory_order_acq_rel)) {
-    sign_filter_reset(&s_filt);
-    ESP_LOGI(TAG, "FILT ev=RST");
+    reset_input_filter();
     maybe_yield_core1(esp_timer_get_time());
     return;
   }
@@ -711,6 +763,7 @@ void app_loop(void) {
   // Temporal filter: EMA smoothing + hysteresis + grace frames + command-class gating.
   sf_status_t st;
   const sf_event_t ev = sign_filter_update(&s_filt, s_prob, t2, &st);
+  const uint64_t seq = record_frame(t0, t1, t2, c1, p1, c2, p2, ev, st, gen);
   if (ev != SF_EV_NONE) {
     const char *ev_str = (ev == SF_EV_HOLDING) ? "HOLD" : (ev == SF_EV_ACCEPT ? "ACC" : "REL");
     const char *lbl = (st.cls >= 0 && st.cls < MODEL_NUM_CLASSES) ? MODEL_LABELS[st.cls] : "-";
@@ -724,7 +777,7 @@ void app_loop(void) {
   }
 
   const bool has_pred = (s_last_mass > 0.0f) && (p1 > 0) && (c1 != s_idx_none);
-  publish(has_pred ? MODEL_LABELS[c1] : "", has_pred ? p1 : 0);
+  publish(seq, gen, has_pred ? MODEL_LABELS[c1] : "", has_pred ? p1 : 0);
 
   if (t2 - s_last_status > STATUS_PERIOD_US) {  // periodic supervision report
     s_last_status = t2;

@@ -69,6 +69,9 @@ static SemaphoreHandle_t s_snap_mtx = NULL;
 static uint8_t *s_snap = NULL;
 static uint32_t s_snap_seq = 0;
 static atomic_bool s_snap_ready = false;
+
+static const uint8_t *s_gray_jpeg = NULL;  // JPEG behind the last image_provider_get_gray() (app_task only)
+static size_t s_gray_jpeg_len = 0;
 #ifndef CONFIG_JD_FASTDECODE_TABLE
 // Reusable internal-RAM scratch for tjpgd (safe: only app_task calls image_provider_get_gray).
 // When CONFIG_JD_FASTDECODE_TABLE is enabled, tjpgd requires ~65 KB, so let esp_jpeg manage it.
@@ -294,6 +297,13 @@ esp_err_t image_provider_get_jpeg(uint8_t **buf, size_t *cap, size_t *len, uint3
 
 /* ===================== frame for the model ===================== */
 
+bool image_provider_last_jpeg(const uint8_t **buf, size_t *len) {
+  if (!buf || !len || s_gray_jpeg == NULL) return false;
+  *buf = s_gray_jpeg;
+  *len = s_gray_jpeg_len;
+  return true;
+}
+
 // Bounds-checked SOF0 dimension parser (avoids unbounded reads in esp_jpeg_get_image_info).
 static bool parse_jpeg_sof0(const uint8_t *data, size_t size, uint16_t *w, uint16_t *h) {
   if (!data || !w || !h || size < 4 || data[0] != 0xFF || data[1] != 0xD8) return false;
@@ -385,6 +395,8 @@ static esp_err_t decode_gray_fused(const uint8_t *jpg, size_t len, int out_w, in
 #endif
 
 esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
+  s_gray_jpeg = NULL;
+  s_gray_jpeg_len = 0;
   static uint8_t *jpg = NULL;  // only the application task calls this
   static size_t jpg_cap = 0;
   static uint32_t seq = 0;
@@ -429,6 +441,8 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
                  (unsigned)len, fused_w, fused_h, S, out_w, out_h,
                  (int)((esp_timer_get_time() - t0) / 1000));
       }
+      s_gray_jpeg = jpg;
+      s_gray_jpeg_len = len;
       return ESP_OK;
     }
     if (ferr == ESP_FAIL) {
@@ -493,5 +507,7 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
              (unsigned)len, W, H, 1 << cfg.out_scale, S, out_w, out_h,
              (int)((esp_timer_get_time() - t0) / 1000));
   }
+  s_gray_jpeg = jpg;
+  s_gray_jpeg_len = len;
   return ESP_OK;
 }

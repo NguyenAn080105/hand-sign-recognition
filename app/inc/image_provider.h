@@ -28,6 +28,10 @@ void image_provider_deinit(void);
 // out_w x out_h grayscale image (values 0..255) to out.
 esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out);
 
+// The camera JPEG that the last successful image_provider_get_gray() was decoded from. Only for the task
+// that calls image_provider_get_gray(), valid until its next call. Returns false if there is none.
+bool image_provider_last_jpeg(const uint8_t **buf, size_t *len);
+
 // Copies the newest JPEG frame that is newer than *seq into *buf, growing it (PSRAM) when needed.
 // Waits up to wait_ms. On success *len is the JPEG size and *seq the frame number.
 // ESP_ERR_TIMEOUT: no new frame in time; ESP_ERR_NO_MEM: buffer could not grow.
