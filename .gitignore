@@ -18,3 +18,6 @@ __pycache__/
 .vscode/
 # Private report material (draw.io figures, exports) - not tracked
 report_assets/
+
+# Local web dev (PC preview of the page, see app_io.c PAGE[]) - not tracked
+web/
