@@ -402,7 +402,7 @@ The firmware also starts an ESP-IDF console with the diagnostic and Wi-Fi comman
 
 ## Model
 
-`app/inc/model_data.h` is exported from `Esp32_WebChup/CE340_SignLang_Colab.ipynb`
+`app/inc/model_data.h` is exported from [training/CE340_SignLang_Colab.ipynb](training/CE340_SignLang_Colab.ipynb)
 (MobileNetV1 0.25, 96x96, int8, currently `38cls_96px_1206_2306`, pipeline
 `v2_fact_bgpolar_dkd_at_supcon_asam_qat`: 38 classes, 322.1 KB / 329,792 bytes,
 CRC32 `4a903378`, `scale = 1.0`, `zero_point = -128`, 30 epochs with Teacher-Student DKD +
