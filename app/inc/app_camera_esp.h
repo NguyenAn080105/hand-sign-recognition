@@ -246,12 +246,14 @@ limitations under the License.
 
 #define XCLK_FREQ_HZ 20000000  // as in the dataset tool (lower clocks give fewer frames per second)
 
-// Orientation at boot, identical to what the dataset was captured with (SignCapture_CE340_Final):
-// "Lật dọc" was on and "Lật ngang (gương)" was off (vflip 1, hmirror 0). The model only works in
-// the orientation it was trained with. The web page has "Lật dọc" and "Lật ngang" buttons for
-// experiments (not saved; every boot starts again from APP_CAMERA_VFLIP / APP_CAMERA_HMIRROR).
-#define APP_CAMERA_VFLIP   1
-#define APP_CAMERA_HMIRROR 0
+// Orientation at boot: the one the training images have, checked on the board with the web page
+// (vertical flip off, horizontal mirror on). It used to be vflip 1 / hmirror 0, copied from the
+// SignCapture_CE340_Final settings, but on this board that gives the image rotated by 180 degrees
+// compared with the dataset. The model only works in the orientation it was trained with. The web
+// page has "Lật dọc" and "Lật ngang" buttons for experiments (not saved; every boot starts again
+// from APP_CAMERA_VFLIP / APP_CAMERA_HMIRROR).
+#define APP_CAMERA_VFLIP   0
+#define APP_CAMERA_HMIRROR 1
 
 #ifdef __cplusplus
 extern "C" {

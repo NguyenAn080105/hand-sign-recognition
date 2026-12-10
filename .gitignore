@@ -20,3 +20,6 @@ __pycache__/
 report_assets/
 eval_out/
 logs/
+
+# Local web dev (PC preview of the page, see app_io.c PAGE[]) - not tracked
+/web/
