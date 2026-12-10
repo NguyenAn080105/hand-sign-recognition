@@ -397,29 +397,24 @@ consecutive capture failures the camera is reinitialized.
 
 ## Serial console
 
-The firmware also starts an ESP-IDF console with the diagnostic commands `selftest`,
-`mem-dump`, `task-dump` and `cpu-dump`.
+The firmware also starts an ESP-IDF console with the diagnostic and Wi-Fi commands `selftest`,
+`mem-dump`, `task-dump`, `cpu-dump`, `wifi-info`, `wifi-set`, and `wifi-clear`.
 
 ## Model
 
 `app/inc/model_data.h` is exported from `Esp32_WebChup/CE340_SignLang_Colab.ipynb`
-(MobileNetV1 0.25, 96x96, int8, currently `38cls_96px_1208_2124`, pipeline
-`v5_fastgpu_clean153_skipR_bal50_edgebg_photofix`: 38 classes, 322.1 KB / 329,792 bytes,
-CRC32 `76edc36a`, `scale = 1.0`, `zero_point = -128`, 24 epochs with Teacher-Student DKD +
-Spatial Attention + Weighted SupCon + Shared-Mask ASAM + dropout-free Asymmetric EMA STE QAT-Head,
-bit-exact `gray_reduce.c` preprocessing, 50/50 signer balancing with upward-camera down-weighting,
-and GPU-resident FACT + Edge-Gated Background Polarity + sequential wide-range Photometric
-augmentation on all 3,003 Round-2 cleaned OV3660 frames plus cleaned Sign-MNIST/Digits with
-`T/P/K/R` filtered). Because this fast-iteration run set `RUN_HOLDOUT_EVAL = False`, its 97.14%
-int8 accuracy across all 3,003 OV3660 frames (97.30% float32, 86.84% minimum raw class recall,
-91.67% int8 on the stratified public test subset) measures source-pool fit rather than an unseen
-cross-session holdout; per-signer `sign_filter.c` gate readiness (`fw_gate_pass`) spans 80.0%–100%
-across all 38 classes for `nguyen` (94.9%–100% on the 8 focus letters) and 54.1%–100% for `an`
-(lowest 5 `R/4/B/U/E` concentrated in the down-weighted upward-camera `clean_an_huonglen` session).
-Set `RUN_HOLDOUT_EVAL = True` in the notebook and measure live via Web `Đúng / Sai` + ZIP export
-for independent generalization benchmarks. Use
-`python tools/deploy_model.py <ketqua_*.zip|model_data.h> --apply` to verify and install a new
-model; the class count, labels and input quantization are read from `app/inc/model_data.h`.
+(MobileNetV1 0.25, 96x96, int8, currently `38cls_96px_1206_2306`, pipeline
+`v2_fact_bgpolar_dkd_at_supcon_asam_qat`: 38 classes, 322.1 KB / 329,792 bytes,
+CRC32 `4a903378`, `scale = 1.0`, `zero_point = -128`, 30 epochs with Teacher-Student DKD +
+Spatial Attention + Weighted SupCon + Shared-Mask ASAM + QAT-Head on 3,156 OV3660 frames plus
+Sign-MNIST/Digits). Its recorded benchmark is 97.81% int8 source-pool own fit (98.04% float32,
+78.72% minimum class recall), 96.23% int8 public test accuracy, and 36.95% int8 cross-session
+holdout on `clean_an_moi` (`n = 793`). The faster 24-epoch `v5.2` run `38cls_96px_1208_2124` was
+archived after on-board regression testing showed weaker upward-camera recognition; `1206_2306`
+remains the active model until a retrained candidate outperforms it on both holdout and live kit
+testing. Use `python tools/deploy_model.py <ketqua_*.zip|model_data.h> --apply` to verify and
+install a new model, or `.\dev.ps1` for unified testing, Wi-Fi setup, reporting and flashing; the
+class count, labels and input quantization are read from `app/inc/model_data.h`.
 
 ## License
 
