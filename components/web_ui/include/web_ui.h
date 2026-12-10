@@ -3,10 +3,10 @@
  * Minimal web UI over esp_http_server, independent of the page content:
  *   GET /             the HTML page given in the config
  *   GET /state        the last JSON document passed to web_ui_set_state() (no-store)
- *   GET /cmd?c=<cmd>  calls on_cmd(cmd); 200 if accepted, 404 otherwise
+ *   POST /cmd?c=<cmd> calls on_cmd(cmd); 200 if accepted, 403 on cross-site/origin mismatch, 404 otherwise
  * More endpoints (e.g. a camera preview) are added with web_ui_add_handler().
  *
- * The page polls /state and sends commands with fetch('/cmd?c=...'), using relative URLs so it
+ * The page polls /state and sends commands with fetch('/cmd?c=...', {method:'POST'}), using relative URLs so it
  * works on any interface (AP or STA).
  */
 #include <stdbool.h>

@@ -55,12 +55,48 @@ static esp_err_t state_handler(httpd_req_t *req)
 
 static esp_err_t cmd_handler(httpd_req_t *req)
 {
+    if (req->content_len > 0) {
+        ESP_LOGW(TAG, "POST /cmd: unexpected body (%u bytes)", (unsigned)req->content_len);
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_send(req, NULL, 0);
+        return ESP_FAIL;   /* close connection so unread body cannot desync keep-alive */
+    }
+    char hdr[64] = "", host[40] = "";
+    const size_t sfs_len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
+    if (sfs_len > 0) {
+        if (sfs_len >= sizeof hdr ||
+            httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", hdr, sizeof hdr) != ESP_OK ||
+            (strcmp(hdr, "same-origin") != 0 && strcmp(hdr, "none") != 0)) {
+            ESP_LOGW(TAG, "POST /cmd: blocked cross-site request");
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_send(req, NULL, 0);
+            return ESP_OK;
+        }
+    }
+    const size_t org_len = httpd_req_get_hdr_value_len(req, "Origin");
+    if (org_len > 0) {
+        const size_t host_len = httpd_req_get_hdr_value_len(req, "Host");
+        const char *o = NULL;
+        if (org_len < sizeof hdr && host_len > 0 && host_len < sizeof host &&
+            httpd_req_get_hdr_value_str(req, "Origin", hdr, sizeof hdr) == ESP_OK &&
+            httpd_req_get_hdr_value_str(req, "Host", host, sizeof host) == ESP_OK) {
+            if (strncmp(hdr, "http://", 7) == 0) o = hdr + 7;
+            else if (strncmp(hdr, "https://", 8) == 0) o = hdr + 8;
+        }
+        if (o == NULL || strcmp(o, host) != 0) {
+            ESP_LOGW(TAG, "POST /cmd: origin mismatch");
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_send(req, NULL, 0);
+            return ESP_OK;
+        }
+    }
+
     char q[48] = "", v[CMD_MAX] = "";
     bool ok = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
               httpd_query_key_value(q, "c", v, sizeof v) == ESP_OK &&
               s_cfg.on_cmd != NULL && s_cfg.on_cmd(v, s_cfg.ctx);
     if (!ok) {
-        ESP_LOGW(TAG, "GET /cmd: rejected (%s)", q);
+        ESP_LOGW(TAG, "POST /cmd: rejected (%s)", q);
         httpd_resp_send_404(req);
         return ESP_OK;   /* keep the connection open */
     }
@@ -98,7 +134,7 @@ esp_err_t web_ui_start(const web_ui_config_t *cfg)
     static const httpd_uri_t uris[] = {
         { .uri = "/",      .method = HTTP_GET, .handler = index_handler },
         { .uri = "/state", .method = HTTP_GET, .handler = state_handler },
-        { .uri = "/cmd",   .method = HTTP_GET, .handler = cmd_handler },
+        { .uri = "/cmd",   .method = HTTP_POST, .handler = cmd_handler },
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
         err = httpd_register_uri_handler(s_srv, &uris[i]);

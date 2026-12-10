@@ -23,6 +23,8 @@ static const char *TAG = "eval_log";
 #define MAX_REPLY      24             // frames per /eval reply: ~10 KB, fits the TCP send buffer
 #define FRAME_JSON_MAX 1152           // includes all SF_MAX_CLASSES EMA entries
 #define INFO_JSON_MAX  2048
+#define EVAL_JSON_CAP  (INFO_JSON_MAX + MAX_REPLY * FRAME_JSON_MAX)
+#define EVAL_IMG_CAP   (EVAL_GRAY_BYTES + JPEG_SLOT)
 #define SEQ_MAX        UINT64_C(9007199254740991)  // largest exact safe JSON integer in the browser
 
 extern const char eval_js_start[] asm("_binary_eval_js_start");
@@ -30,10 +32,14 @@ extern const char eval_js_start[] asm("_binary_eval_js_start");
 static eval_info_t s_info;
 static StaticSemaphore_t s_mtx_buf;
 static SemaphoreHandle_t s_mtx = NULL;
-static eval_frame_t *s_frames = NULL;  // [RING_FRAMES], frame seq is in slot seq % RING_FRAMES
-static uint8_t *s_gray = NULL;         // [RING_FRAMES][EVAL_GRAY_BYTES]
-static uint8_t *s_jpeg = NULL;         // [RING_FRAMES][JPEG_SLOT]
-static uint64_t s_last_seq = 0;         // protected by s_mtx
+static eval_frame_t *s_frames = NULL;     // [RING_FRAMES], frame seq is in slot seq % RING_FRAMES
+static uint8_t *s_gray = NULL;            // [RING_FRAMES][EVAL_GRAY_BYTES]
+static uint8_t *s_jpeg = NULL;            // [RING_FRAMES][JPEG_SLOT]
+static eval_frame_t *s_tx_frames = NULL;  // [MAX_REPLY], preallocated scratch for /eval
+static char *s_tx_json = NULL;            // [EVAL_JSON_CAP], preallocated scratch for /eval
+static uint8_t *s_tx_img = NULL;          // [EVAL_IMG_CAP], preallocated scratch for /eval_img
+static atomic_bool s_tx_busy = false;     // re-entrancy guard for single-task httpd scratch
+static uint64_t s_last_seq = 0;           // protected by s_mtx
 static uint32_t s_count = 0;            // occupied slots, protected by s_mtx
 static uint32_t s_boot_id;              // immutable after s_ready is published
 static atomic_bool s_ready = false;
@@ -48,16 +54,24 @@ esp_err_t eval_log_init(const eval_info_t *info) {
   s_frames = heap_caps_calloc(RING_FRAMES, sizeof(*s_frames), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   s_gray = psram_alloc(RING_FRAMES * EVAL_GRAY_BYTES);
   s_jpeg = psram_alloc(RING_FRAMES * JPEG_SLOT);
-  if (!s_frames || !s_gray || !s_jpeg) {
+  s_tx_frames = psram_alloc(MAX_REPLY * sizeof(*s_tx_frames));
+  s_tx_json = psram_alloc(EVAL_JSON_CAP);
+  s_tx_img = psram_alloc(EVAL_IMG_CAP);
+  if (!s_frames || !s_gray || !s_jpeg || !s_tx_frames || !s_tx_json || !s_tx_img) {
     heap_caps_free(s_frames);
     heap_caps_free(s_gray);
     heap_caps_free(s_jpeg);
-    s_frames = NULL;
-    s_gray = s_jpeg = NULL;
+    heap_caps_free(s_tx_frames);
+    heap_caps_free(s_tx_json);
+    heap_caps_free(s_tx_img);
+    s_frames = s_tx_frames = NULL;
+    s_gray = s_jpeg = s_tx_img = NULL;
+    s_tx_json = NULL;
     return ESP_ERR_NO_MEM;
   }
   s_boot_id = esp_random();
   if (s_boot_id == 0) s_boot_id = 1;
+  atomic_store(&s_tx_busy, false);
   atomic_store(&s_ready, true);
   return ESP_OK;
 }
@@ -234,38 +248,33 @@ static esp_err_t eval_handler(httpd_req_t *req) {
     return reply_status(req, "400 Bad Request");
   }
 
-  out_t o = {.cap = INFO_JSON_MAX + n * FRAME_JSON_MAX};
-  eval_frame_t *frames = n ? psram_alloc(n * sizeof(*frames)) : NULL;
-  o.buf = psram_alloc(o.cap);
+  if (atomic_exchange(&s_tx_busy, true)) return reply_status(req, "503 Service Unavailable");
+
+  out_t o = {.buf = s_tx_json, .cap = INFO_JSON_MAX + n * FRAME_JSON_MAX};
+  eval_frame_t *frames = n ? s_tx_frames : NULL;
   esp_err_t err = ESP_OK;
-  if (o.buf == NULL || (n && frames == NULL)) {
+  if (n == 0) {
+    put_info(&o);
+  } else {
+    const int got = copy_frames(frames, n, upto);
+    if (got < 0) {
+      atomic_store(&s_tx_busy, false);
+      return reply_status(req, "503 Service Unavailable");
+    }
+    put(&o, "{\"boot\":\"%08x\",\"frames\":[", (unsigned)s_boot_id);
+    for (int k = 0; k < got; k++) {
+      if (k) put(&o, ",");
+      put_frame(&o, &frames[k]);
+    }
+    put(&o, "]}");
+  }
+  if (o.overflow) {
+    ESP_LOGE(TAG, "GET /eval: reply larger than %u bytes", (unsigned)o.cap);
     err = reply_status(req, "500 Internal Server Error");
   } else {
-    if (n == 0) {
-      put_info(&o);
-    } else {
-      const int got = copy_frames(frames, n, upto);
-      if (got < 0) {
-        err = reply_status(req, "503 Service Unavailable");
-        goto done;
-      }
-      put(&o, "{\"boot\":\"%08x\",\"frames\":[", (unsigned)s_boot_id);
-      for (int k = 0; k < got; k++) {
-        if (k) put(&o, ",");
-        put_frame(&o, &frames[k]);
-      }
-      put(&o, "]}");
-    }
-    if (o.overflow) {
-      ESP_LOGE(TAG, "GET /eval: reply larger than %u bytes", (unsigned)o.cap);
-      err = reply_status(req, "500 Internal Server Error");
-    } else {
-      err = send_bytes(req, "application/json; charset=utf-8", o.buf, o.len);
-    }
+    err = send_bytes(req, "application/json; charset=utf-8", o.buf, o.len);
   }
-done:
-  heap_caps_free(o.buf);
-  heap_caps_free(frames);
+  atomic_store(&s_tx_busy, false);
   return err;
 }
 
@@ -277,10 +286,10 @@ static esp_err_t eval_img_handler(httpd_req_t *req) {
     return reply_status(req, "400 Bad Request");
   const char *error = boot_query_error(q);
   if (error) return reply_status(req, error);
-  const size_t i = seq % RING_FRAMES;
-  uint8_t *buf = psram_alloc(EVAL_GRAY_BYTES + JPEG_SLOT);
-  if (buf == NULL) return reply_status(req, "500 Internal Server Error");
+  if (atomic_exchange(&s_tx_busy, true)) return reply_status(req, "503 Service Unavailable");
 
+  const size_t i = seq % RING_FRAMES;
+  uint8_t *buf = s_tx_img;
   size_t len = 0;
   const bool locked = xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE;
   if (locked) {
@@ -294,7 +303,7 @@ static esp_err_t eval_img_handler(httpd_req_t *req) {
   }
   const esp_err_t err = len ? send_bytes(req, "application/octet-stream", buf, len)
                             : reply_status(req, locked ? "404 Not Found" : "503 Service Unavailable");
-  heap_caps_free(buf);
+  atomic_store(&s_tx_busy, false);
   return err;
 }
 

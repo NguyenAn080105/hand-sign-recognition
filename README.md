@@ -51,7 +51,7 @@ components/
   dfplayer/             DFPlayer Mini driver (UART + BUSY pin, non-blocking play queue)
   audio_player/         non-blocking I2S player: tone sequences and MP3/WAV files, I2S clock check
   wifi_link/            WiFi access point (SoftAP) with a fixed IP and client join/leave events
-  web_ui/               HTTP server: one HTML page, a JSON /state document, /cmd commands, extra endpoints
+  web_ui/               HTTP server: one HTML page, a JSON /state document, POST /cmd commands, extra endpoints
 test/
   max98357a_hw/         tests the MAX98357A wiring and speaker with test tones
   sd_audio_hw/          reads every clip from the microSD card and plays it on the MAX98357A
@@ -410,10 +410,16 @@ Spatial Attention + Weighted SupCon + Shared-Mask ASAM + dropout-free Asymmetric
 bit-exact `gray_reduce.c` preprocessing, 50/50 signer balancing with upward-camera down-weighting,
 and GPU-resident FACT + Edge-Gated Background Polarity + sequential wide-range Photometric
 augmentation on all 3,003 Round-2 cleaned OV3660 frames plus cleaned Sign-MNIST/Digits with
-`T/P/K/R` filtered; 97.14% int8 source-pool fit across all 3,003 OV3660 frames vs 97.30% float32,
-86.84% minimum class recall, and 91.67% int8 accuracy on the stratified public test subset).
-Use `python tools/deploy_model.py <ketqua_*.zip|model_data.h> --apply` to verify and install a
-new model; the class count, labels and input quantization are read from `app/inc/model_data.h`.
+`T/P/K/R` filtered). Because this fast-iteration run set `RUN_HOLDOUT_EVAL = False`, its 97.14%
+int8 accuracy across all 3,003 OV3660 frames (97.30% float32, 86.84% minimum raw class recall,
+91.67% int8 on the stratified public test subset) measures source-pool fit rather than an unseen
+cross-session holdout; per-signer `sign_filter.c` gate readiness (`fw_gate_pass`) spans 80.0%–100%
+across all 38 classes for `nguyen` (94.9%–100% on the 8 focus letters) and 54.1%–100% for `an`
+(lowest 5 `R/4/B/U/E` concentrated in the down-weighted upward-camera `clean_an_huonglen` session).
+Set `RUN_HOLDOUT_EVAL = True` in the notebook and measure live via Web `Đúng / Sai` + ZIP export
+for independent generalization benchmarks. Use
+`python tools/deploy_model.py <ketqua_*.zip|model_data.h> --apply` to verify and install a new
+model; the class count, labels and input quantization are read from `app/inc/model_data.h`.
 
 ## License
 

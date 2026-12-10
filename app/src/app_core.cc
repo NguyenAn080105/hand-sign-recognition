@@ -608,8 +608,8 @@ void become_ready() {
   s_last_idle_yield_us = esp_timer_get_time();
   app_core_notify_input_changed();
   say_or_beep(AUDIO_SYS_READY, SND_READY);  // "sẵn sàng"
-  ESP_LOGI(TAG, "===== SYSTEM READY (%d warnings) ===== web page: http://%s  wifi: %s / %s",
-           selftest_count(ST_WARN), APP_AP_IP, APP_AP_SSID, APP_AP_PASS);
+  ESP_LOGI(TAG, "===== SYSTEM READY (%d warnings) ===== web page: http://%s  wifi: %s",
+           selftest_count(ST_WARN), APP_AP_IP, APP_AP_SSID);
   ESP_LOGI(TAG, "BOOT button switches mode (1 beep NUM, 2 TELEX, 3 VI, 4 EN), mode=%s",
            mode_tag(text_get_mode()));
   publish(0, s_input_gen);

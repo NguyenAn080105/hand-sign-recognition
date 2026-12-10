@@ -243,7 +243,7 @@ static const char PAGE[] =
 "<script>"
 "const $=i=>document.getElementById(i);"
 "const ST={ready:['Sẵn sàng','ok'],boot:['Đang khởi động...','wait'],camera:['Đang chờ camera...','wait'],fault:['Lỗi: model không chạy','err']};"
-"function c(x){fetch('/cmd?c='+x)}"
+"function c(x){fetch('/cmd?c='+x,{method:'POST'})}"
 "let VF=null,HM=null;function vf(){if(VF!==null)c(VF?'vflip_off':'vflip_on')}"
 "function hm(){if(HM!==null)c(HM?'hmirror_off':'hmirror_on')}"
 "let S=null,evalState=()=>{};async function u(){try{const r=await fetch('/state');const s=await r.json();"

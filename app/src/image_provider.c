@@ -60,6 +60,7 @@ static jpeg_slot_t s_slot[2];   // [s_front] is readable, the other one is fille
 static int s_front = 0;
 static _Atomic uint32_t s_seq = 0;    // number of the frame in the front slot, 0 = none yet
 static bool s_running = false;
+static atomic_bool s_reinit_req = false;
 
 static uint32_t s_fail_count = 0;
 static volatile float s_fps = 0;
@@ -112,6 +113,12 @@ static void capture_task(void *arg) {
   int64_t fps_t0 = esp_timer_get_time();
   int fps_n = 0;
   for (;;) {
+    if (atomic_exchange_explicit(&s_reinit_req, false, memory_order_acq_rel)) {
+      ESP_LOGW(TAG, "reinitializing camera by request");
+      (void)app_camera_deinit();
+      (void)app_camera_init();
+      s_fail_count = 0;
+    }
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb == NULL) {
       note_capture_failure("no frame buffer");
@@ -176,6 +183,7 @@ esp_err_t image_provider_init(void) {
   esp_err_t err = app_camera_init();  // logs the reason on failure
   if (err != ESP_OK) return err;
   s_fail_count = 0;
+  atomic_store_explicit(&s_reinit_req, false, memory_order_relaxed);
   if (xTaskCreatePinnedToCore(capture_task, "cam_grab", CAPTURE_TASK_STACK, NULL, CAPTURE_TASK_PRIO, NULL,
                               CAPTURE_TASK_CORE) != pdPASS) {
     ESP_LOGE(TAG, "failed to create the capture task");
@@ -188,7 +196,11 @@ esp_err_t image_provider_init(void) {
 }
 
 void image_provider_deinit(void) {
-  if (!s_running) (void)app_camera_deinit();
+  if (!s_running) {
+    (void)app_camera_deinit();
+  } else {
+    atomic_store_explicit(&s_reinit_req, true, memory_order_release);
+  }
 }
 
 float image_provider_fps(void) { return s_fps; }

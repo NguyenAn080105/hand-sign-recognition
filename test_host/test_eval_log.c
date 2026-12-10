@@ -35,13 +35,17 @@ static void xSemaphoreGive(SemaphoreHandle_t mtx) {
   *mtx = false;
 }
 
+static unsigned alloc_calls;
+
 static void *heap_caps_malloc(size_t n, unsigned caps) {
   assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  alloc_calls++;
   return malloc(n);
 }
 
 static void *heap_caps_calloc(size_t n, size_t size, unsigned caps) {
   assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  alloc_calls++;
   return calloc(n, size);
 }
 
@@ -124,6 +128,18 @@ static esp_err_t httpd_resp_send(httpd_req_t *req, const char *data, ssize_t len
 #include "../app/src/eval_log.c"
 const char eval_js_start[] = "";
 
+static void free_eval_buffers(void) {
+  free(s_frames);
+  free(s_gray);
+  free(s_jpeg);
+  free(s_tx_frames);
+  free(s_tx_json);
+  free(s_tx_img);
+  s_frames = s_tx_frames = NULL;
+  s_gray = s_jpeg = s_tx_img = NULL;
+  s_tx_json = NULL;
+}
+
 static void request(esp_err_t (*handler)(httpd_req_t *), httpd_req_t *req,
                     const char *query, const char *status) {
   req->query = query;
@@ -157,7 +173,9 @@ int main(void) {
   assert(eval_log_init(&info) == ESP_OK);
   assert(eval_log_boot_id() == random_boot_id);
   assert(eval_log_register_web() == ESP_OK);
+  const unsigned alloc_after_init = alloc_calls;
   request(eval_handler, &req, NULL, "200 OK");
+  assert(alloc_calls == alloc_after_init);
   assert(strstr(req.body, "\"boot\":\"cafe12ab\","));
   assert(strstr(req.body, "\"raw_scale\":0.00390625,"));
   puts(req.body);  // The runner parses the actual JSON and checks the escaped values.
@@ -209,7 +227,14 @@ int main(void) {
   request(eval_img_handler, &req, "sq=4294967296&boot=+afe12ab", "400 Bad Request");
   request(eval_img_handler, &req, "sq=4294967296&boot=deadbeef", "409 Conflict");
   request(eval_img_handler, &req, "sq=4294967276" BOOT, "404 Not Found");
+  atomic_store(&s_tx_busy, true);
+  request(eval_handler, &req, NULL, "503 Service Unavailable");
+  request(eval_handler, &req, "n=24" BOOT, "503 Service Unavailable");
+  request(eval_img_handler, &req, "sq=4294967296" BOOT, "503 Service Unavailable");
+  atomic_store(&s_tx_busy, false);
+
   request(eval_img_handler, &req, "sq=4294967296" BOOT, "200 OK");
+  assert(alloc_calls == alloc_after_init);
   assert(req.len == EVAL_GRAY_BYTES + sizeof(jpeg));
   assert((uint8_t)req.body[0] == 27 && (uint8_t)req.body[EVAL_GRAY_BYTES - 1] == 27);
   assert(memcmp(req.body + EVAL_GRAY_BYTES, jpeg, sizeof(jpeg)) == 0);
@@ -222,9 +247,7 @@ int main(void) {
   expect_frames(req.body, SEQ_MAX, 1);
   request(eval_img_handler, &req, "sq=9007199254740991" BOOT, "200 OK");
   assert(req.len == EVAL_GRAY_BYTES);
-  free(s_frames);
-  free(s_gray);
-  free(s_jpeg);
+  free_eval_buffers();
 
   // Simulate the state reset on a reboot, including a zero result from esp_random().
   atomic_store(&s_ready, false);
@@ -239,9 +262,7 @@ int main(void) {
   expect_frames(req.body, 1, 1);
   request(eval_img_handler, &req, "sq=1&boot=00000001", "200 OK");
   assert(req.len == EVAL_GRAY_BYTES + sizeof(jpeg));
-  free(s_frames);
-  free(s_gray);
-  free(s_jpeg);
+  free_eval_buffers();
 
   // Multi-class C-to-JS contract fixture: negative cls/latched, HOLD/REL/ACC events, filtered & retained EMA.
   atomic_store(&s_ready, false);
@@ -275,13 +296,14 @@ int main(void) {
   f2.ema_pct[0] = 48;
   assert(eval_log_push(&f1, gray, jpeg, sizeof(jpeg)) == 1);
   assert(eval_log_push(&f2, gray, jpeg, sizeof(jpeg)) == 2);
+  const unsigned contract_allocs = alloc_calls;
   request(eval_handler, &req, NULL, "200 OK");
+  assert(alloc_calls == contract_allocs);
   puts(req.body);
   request(eval_handler, &req, "n=24&upto=2&boot=13572468", "200 OK");
+  assert(alloc_calls == contract_allocs);
   puts(req.body);
-  free(s_frames);
-  free(s_gray);
-  free(s_jpeg);
+  free_eval_buffers();
   puts("eval_log host tests passed");
   return 0;
 }

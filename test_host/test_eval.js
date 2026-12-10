@@ -277,6 +277,7 @@ async function main() {
   assert.match(page, /#ew\{width:8ch\}/);
   assert.match(page, /id=\\"ew\\" value=\\"nguyen\\"/);
   assert.match(page, /Xuất ZIP<\/button><a id=\\"edl\\" hidden>Tải ZIP<\/a><\/div>/);
+  assert.match(page, /fetch\('\/cmd\?c='\+x,\{method:'POST'\}\)/);
   assert.doesNotMatch(source, /\bprompt\s*\(/);
 
   const b = await browser(), ui = b.elements;
