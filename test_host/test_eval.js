@@ -26,7 +26,7 @@ function frame(sq, gen, overrides = {}) {
 }
 
 async function browser(blockStorage = true, ignoreSyntheticDownload = false) {
-  const elements = Object.fromEntries(['ew', 'ex', 'em', 'nd', 'ns', 'ed', 'es', 'eu', 'ez', 'edl'].map(
+  const elements = Object.fromEntries(['ew', 'ex', 'em', 'nd', 'ns', 'ed', 'es', 'eu', 'ez', 'edl', 'en', 'ep'].map(
     id => [id, {value: '', options: [], add(o) { this.options.push(o); }}]));
   elements.ex.options.push({value: ''});
   elements.ew.value = 'nguyen';
@@ -105,6 +105,12 @@ async function browser(blockStorage = true, ignoreSyntheticDownload = false) {
   view.warnsOnExit = () => {
     let prevented = false;
     listeners.get('beforeunload')({preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  view.keydown = (key, extra = {}) => {
+    let prevented = false;
+    const fn = listeners.get('keydown');
+    if (fn) fn({key, ctrlKey: false, metaKey: false, altKey: false, target: {tagName: 'BODY'}, preventDefault() { prevented = true; }, ...extra});
     return prevented;
   };
   view.zip = context.zipForTest;
@@ -261,7 +267,11 @@ async function verifyRebootAndWebView() {
   assert.equal(second.images[0].boot, next.boot);
   assert.match(first.images[0].model_png, /_bcafe12ab_sq1200\.png$/);
   assert.match(second.images[0].model_png, /_bdeadbeef_sq1\.png$/);
-  assert.equal(files.size, 7); // three documents and one image pair per rating
+  assert.equal(files.size, 8); // report.html + three documents + one image pair per rating
+  assert(files.has('report.html'));
+  const htmlDoc = files.get('report.html').toString('utf8');
+  assert.match(htmlDoc, /<!doctype html>/i);
+  assert(htmlDoc.includes(first.images[0].model_png));
   const session = JSON.parse(files.get('session.json'));
   assert.equal(session.boots[metadata.boot].raw_scale, metadata.raw_scale);
   assert.equal(session.boots[next.boot].raw_scale, next.raw_scale);
@@ -278,6 +288,10 @@ async function main() {
   assert.match(page, /id=\\"ew\\" value=\\"nguyen\\"/);
   assert.match(page, /Xuất ZIP<\/button><a id=\\"edl\\" hidden>Tải ZIP<\/a><\/div>/);
   assert.match(page, /fetch\('\/cmd\?c='\+x,\{method:'POST'\}\)/);
+  assert.match(page, /fetch\('\/wifi',\{method:'POST'/);
+  assert.match(page, /id=\\"wcfg\\"/);
+  assert.match(page, /id=\\"en\\"/);
+  assert.match(page, /id=\\"ep\\"/);
   assert.doesNotMatch(source, /\bprompt\s*\(/);
 
   const b = await browser(), ui = b.elements;
@@ -438,6 +452,45 @@ async function main() {
   assert.equal(multi.requests.filter(u => u.startsWith('/eval_img')).length, reqBeforeF08);
 
   await verifyRebootAndWebView();
+
+  // Verify Tiếp (#en), progress (#ep), keyboard shortcuts (D/S/N/Z), and XSS-safe report.html inside ZIP.
+  const ux = await browser(), uui = ux.elements;
+  ux.ring = [
+    frame(100, 1, {raw: 'a01000', c1: 0, p1: 70}),
+    frame(101, 1, {raw: 'b01000', c1: 0, p1: 70}),
+    frame(102, 1, {raw: 'a01000', c1: 0, p1: 70, ev: 'HOLD', c: 0}),
+  ];
+  ux.state({boot: metadata.boot, sq: 100, gen: 1, mi: 1, st: 'ready', last: 'A', pct: 70, vf: 1, hm: 0});
+  await ux.tick();
+  assert.equal(uui.ep.textContent, '0/3');
+  uui.en.onclick();
+  assert.equal(uui.ex.value, 'A');
+  // Typing inside INPUT must NOT trigger shortcuts.
+  assert.equal(ux.keydown('d', {target: {tagName: 'INPUT'}}), false);
+  assert.equal(ux.log.length, 0);
+  // Shortcut 'd' rates Đúng for A.
+  assert.equal(ux.keydown('d'), true);
+  await new Promise(setImmediate);
+  assert.equal(ux.log.length, 1);
+  assert.equal(uui.ep.textContent, '1/3');
+  // Shortcut 'n' skips tested A and picks B.
+  assert.equal(ux.keydown('n'), true);
+  assert.equal(uui.ex.value, 'B');
+  // Test XSS escaping + MODEL SAI classification in report.html inside ZIP.
+  uui.ew.value = 'An<script>';
+  ux.state({boot: metadata.boot, sq: 102, gen: 1, mi: 1, st: 'ready', last: 'A', pct: 70, vf: 1, hm: 0});
+  assert.equal(ux.keydown('s'), true);
+  await new Promise(setImmediate);
+  assert.equal(ux.log.length, 2);
+  uui.ez.onclick();
+  const uxFiles = unzipStored(Buffer.from(await ux.downloads[0].blob.arrayBuffer()));
+  const uxHtml = uxFiles.get('report.html').toString('utf8');
+  assert(!uxHtml.includes('<script>'), 'report.html must escape HTML in tester name');
+  assert(uxHtml.includes('An&lt;script&gt;'));
+  assert(uxHtml.includes('MODEL SAI'));
+  // Shortcut 'z' undoes last rating.
+  assert.equal(ux.keydown('z'), true);
+  assert.equal(ux.log.length, 1);
 
   const fixtureIdx = process.argv.indexOf('--c-fixture');
   if (fixtureIdx >= 0 && process.argv[fixtureIdx + 1]) {

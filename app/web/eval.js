@@ -13,7 +13,7 @@
   const COMMANDS = ['XAC_NHAN', 'XOA', 'KHOANG_TRANG'];
 
   const log = [];
-  let info = null, loading = false, busy = false, saved = true, mode = -1;
+  let info = null, loading = false, busy = false, saved = true, mode = -1, unsavedCount = 0;
 
   const name = l => NAMES[l] || l;
   const say = text => { $('em').textContent = text; };
@@ -142,6 +142,7 @@
       });
       clearDownload();
       saved = false;
+      unsavedCount++;
       show();
     } catch (e) {
       say(e.status === 409 ? 'Chưa ghi: board vừa khởi động lại. Hãy đợi khung mới.'
@@ -160,21 +161,61 @@
     if (e.recognized !== e.expected) return name(e.recognized);
     return e.accepted === e.expected ? name(e.recognized) : name(e.recognized) + ' (chưa chấp nhận)';
   }
+  function modeLabels(m) {
+    if (!info || m < 0) return [];
+    return info.labels.filter(l => canRateLabel(l, m));
+  }
+  function updateProgress() {
+    const ep = $('ep');
+    if (!ep) return;
+    const valid = modeLabels(mode >= 0 ? mode : (S ? S.mi : -1));
+    if (!valid.length) { ep.textContent = '0/0'; return; }
+    const tested = new Set(log.map(e => e.expected));
+    const done = valid.filter(l => tested.has(l)).length;
+    ep.textContent = done + '/' + valid.length;
+  }
+  function nextLabel() {
+    if (busy || !info) return;
+    const m = mode >= 0 ? mode : (S ? S.mi : 1);
+    const valid = modeLabels(m);
+    if (!valid.length) return;
+    const ex = $('ex'), tested = new Set(log.map(e => e.expected));
+    const cur = valid.indexOf(ex.value);
+    let pick = null;
+    for (let step = 1; step <= valid.length; step++) {
+      const cand = valid[(cur + step) % valid.length];
+      if (!tested.has(cand)) { pick = cand; break; }
+    }
+    if (pick) {
+      ex.value = pick;
+      say('Đang thử tiếp: ' + name(pick) + ' (chưa thử còn ' + valid.filter(l => !tested.has(l)).length + '/' + valid.length + ').');
+    } else {
+      pick = valid[(cur + 1) % valid.length];
+      ex.value = pick;
+      say('Đã thử đủ ' + valid.length + '/' + valid.length + ' ký hiệu trong chế độ này. Chuyển sang ' + name(pick) + '.');
+    }
+  }
   function show() {
     const right = log.filter(e => e.ok).length;
     $('nd').textContent = right;
     $('ns').textContent = log.length - right;
-    say(log.map(line).slice(-5).reverse().join('\n') || 'Chưa có đánh giá nào.');
+    updateProgress();
+    const lines = log.map(line).slice(-5).reverse();
+    if (!saved && unsavedCount >= 20 && unsavedCount % 20 === 0)
+      lines.unshift('⚠ Đã có ' + unsavedCount + ' lần chưa xuất ZIP — nên bấm Xuất ZIP để lưu.');
+    say(lines.join('\n') || 'Chưa có đánh giá nào.');
   }
   function buttons() {
     $('ed').disabled = $('es').disabled = busy || !info || !S || !S.sq || S.st !== 'ready' || S.boot !== info.boot;
     $('eu').disabled = $('ez').disabled = busy || !log.length;
+    if ($('en')) $('en').disabled = busy || !info;
   }
   function undo() {
     if (busy || !log.length) return;
     log.pop();
     clearDownload();
     saved = !log.length;
+    unsavedCount = Math.max(0, unsavedCount - 1);
     show();
     buttons();
   }
@@ -372,14 +413,128 @@
     a.hidden = true;
   }
 
+  function meanRawTop1(e) {
+    const {labels} = e.meta, win = e.frames;
+    let best = labels[0], bestSum = -1;
+    for (let k = 0; k < labels.length; k++) {
+      let sum = 0;
+      for (const f of win) sum += f.raw[k];
+      if (sum > bestSum) { bestSum = sum; best = labels[k]; }
+    }
+    return best;
+  }
+
+  function classifyFail(e) {
+    if (e.expected === NONE) return {code: 'NONE_FP', tag: 'NHẬN NHẦM NỀN', css: 'b-none'};
+    const rawTop1 = meanRawTop1(e);
+    if (e.recognized === e.expected && e.accepted !== e.expected)
+      return {code: 'GATE', tag: 'KẸT BỘ LỌC', css: 'b-gate'};
+    if (rawTop1 === e.expected && e.recognized !== e.expected)
+      return {code: 'MODE', tag: 'LỌC CHẾ ĐỘ', css: 'b-mode'};
+    if (rawTop1 === e.expected)
+      return {code: 'GATE', tag: 'KẸT BỘ LỌC', css: 'b-gate'};
+    return {code: 'MODEL', tag: 'MODEL SAI', css: 'b-model'};
+  }
+
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+  function htmlReport(tester, when, boots, records) {
+    const L = [...new Set(Object.values(boots).flatMap(meta => meta.labels))];
+    const total = log.length, right = log.filter(e => e.ok).length, failCount = total - right;
+    const pctStr = (a, b) => (b ? (a * 100 / b).toFixed(1) + '%' : '-');
+    const buckets = {MODEL: 0, GATE: 0, MODE: 0, NONE_FP: 0};
+    const fails = [];
+    records.forEach((rec, i) => {
+      const e = log[i];
+      if (!e.ok) {
+        const cls = classifyFail(e);
+        buckets[cls.code]++;
+        fails.push({id: i + 1, e, rec, cls});
+      }
+    });
+    let advice = 'Tất cả lần thử đều đạt!';
+    if (failCount > 0) {
+      const topBucket = Object.entries(buckets).sort((a, b) => b[1] - a[1])[0][0];
+      if (topBucket === 'MODEL') advice = 'Đa số lỗi là MODEL SAI (nhầm ngay từ điểm raw) → ưu tiên lọc ảnh sai sang bo_sung_*.zip để train bù.';
+      else if (topBucket === 'GATE') advice = 'Đa số lỗi là KẸT BỘ LỌC (raw đã đúng nhưng không qua ngưỡng 55%/12%/800ms) → kiểm tra tư thế giữ ổn định hoặc nới nhẹ ngưỡng sign_filter.';
+      else if (topBucket === 'MODE') advice = 'Đa số lỗi do LỌC CHẾ ĐỘ (raw đúng nhưng bị gộp/loại theo chế độ) → kiểm tra chế độ đang bật và cặp D/1, W/6, O/0, F/9, 2/V/U/R/K.';
+      else advice = 'Đa số lỗi là NHẬN NHẦM NỀN (không có tay nhưng model vẫn đoán) → kiểm tra nền sau khung vàng và tăng mẫu NONE.';
+    }
+    const perLabel = [];
+    for (const l of L) {
+      const es = log.filter(e => e.expected === l);
+      if (!es.length) continue;
+      const good = es.filter(e => e.ok).length, conf = {};
+      for (const e of es) if (!e.ok) {
+        const k = e.recognized === l && e.accepted !== l ? l + ' (chưa chấp nhận)' : e.recognized;
+        conf[k] = (conf[k] || 0) + 1;
+      }
+      perLabel.push({
+        l, good, bad: es.length - good, rate: good / es.length,
+        conf: Object.keys(conf).sort((a, b) => conf[b] - conf[a]).map(k => k + ' ×' + conf[k]).join(', '),
+      });
+    }
+    perLabel.sort((a, b) => a.rate - b.rate || b.bad - a.bad);
+    const rows = perLabel.map(r =>
+      '<tr><td><b>' + esc(name(r.l)) + '</b></td><td>' + r.good + '</td><td>' + r.bad + '</td><td>' +
+      pctStr(r.good, r.good + r.bad) + '</td><td>' + esc(r.conf || '-') + '</td></tr>'
+    ).join('');
+    const cards = fails.map(({id, e, rec, cls}) => {
+      const imgs = rec.images.map(im =>
+        '<figure><img class="m" src="' + esc(im.model_png) + '" alt="model 96x96">' +
+        (im.camera_jpg ? '<img class="c" src="' + esc(im.camera_jpg) + '" alt="camera">' : '') +
+        '<figcaption>' + esc(im.roles.join('+') + ' (sq ' + im.seq + ')') + '</figcaption></figure>'
+      ).join('');
+      return '<div class="card"><div class="ch"><span class="badge ' + cls.css + '">' + esc(cls.tag) + '</span>' +
+        '<b>#' + id + ' ' + esc(name(e.expected)) + ' → ' + esc(outcome(e)) + '</b>' +
+        '<span class="meta">' + esc(e.mode + ' · ' + e.tester) + '</span></div>' +
+        '<div class="diag">' + esc(diagnose(e)) + '</div><div class="figs">' + imgs + '</div></div>';
+    }).join('') || '<p class="ok">Không có ca sai nào.</p>';
+    const bootLines = Object.values(boots).map(m =>
+      'Boot ' + esc(m.boot) + ' | FW ' + esc(m.fw) + ' (' + esc(m.built) + ') | Model ' +
+      m.model_bytes + ' B, CRC32 ' + esc(m.model_crc32)
+    ).join('<br>');
+    return '<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>Báo cáo đánh giá — ' + esc(tester) + '</title><style>' +
+      'body{font-family:Arial,sans-serif;background:#0f1412;color:#e8efe9;margin:0;padding:18px;line-height:1.4}' +
+      'h1,h2{color:#7fd1b0;margin:14px 0 8px}h1{font-size:22px;margin-top:0}h2{font-size:17px}' +
+      '.kpis{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}.kpi{background:#1a2320;padding:10px 14px;border-radius:8px;min-width:110px}' +
+      '.kpi b{font-size:20px;display:block}.tip{background:#1d2b24;border-left:4px solid #ffd166;padding:10px 12px;border-radius:6px;margin:10px 0}' +
+      'table{border-collapse:collapse;width:100%;max-width:860px;background:#1a2320;border-radius:8px;overflow:hidden}' +
+      'th,td{padding:7px 10px;border-bottom:1px solid #26352f;text-align:left;font-size:14px}th{background:#24312c}' +
+      '.card{background:#1a2320;border-radius:10px;padding:12px;margin:12px 0}.ch{display:flex;flex-wrap:wrap;gap:8px;align-items:center}' +
+      '.meta{color:#9fb3a8;font-size:13px;margin-left:auto}.diag{color:#cbd8d1;font-size:13px;margin:6px 0 8px}' +
+      '.badge{font-size:12px;font-weight:bold;padding:3px 8px;border-radius:6px;color:#0f1412}' +
+      '.b-model{background:#ff7b72}.b-gate{background:#ffd166}.b-mode{background:#79c0ff}.b-none{background:#d2a8ff}' +
+      '.figs{display:flex;flex-wrap:wrap;gap:12px}figure{margin:0;background:#121916;padding:8px;border-radius:8px;text-align:center}' +
+      'img.m{width:96px;height:96px;image-rendering:pixelated;border-radius:4px;vertical-align:top;margin-right:6px}' +
+      'img.c{height:96px;border-radius:4px;vertical-align:top}figcaption{font-size:12px;color:#9fb3a8;margin-top:4px}' +
+      '.sub{color:#9fb3a8;font-size:13px}.ok{color:#7fd1b0}</style></head><body>' +
+      '<h1>Báo cáo đánh giá nhận diện ký hiệu tay</h1>' +
+      '<div class="sub">Người thử: <b>' + esc(tester) + '</b> · Xuất lúc: ' + esc(when) + '<br>' + bootLines + '</div>' +
+      '<div class="kpis">' +
+      '<div class="kpi"><span>Tổng thử</span><b>' + total + '</b></div>' +
+      '<div class="kpi"><span>Đúng</span><b class="ok">' + right + '</b></div>' +
+      '<div class="kpi"><span>Sai</span><b style="color:#ff7b72">' + failCount + '</b></div>' +
+      '<div class="kpi"><span>Tỉ lệ đúng</span><b>' + pctStr(right, total) + '</b></div>' +
+      '<div class="kpi"><span>Model sai</span><b>' + buckets.MODEL + '</b></div>' +
+      '<div class="kpi"><span>Kẹt bộ lọc</span><b>' + buckets.GATE + '</b></div>' +
+      '<div class="kpi"><span>Lọc chế độ</span><b>' + buckets.MODE + '</b></div>' +
+      '<div class="kpi"><span>Nhầm nền</span><b>' + buckets.NONE_FP + '</b></div></div>' +
+      '<div class="tip">' + esc(advice) + '</div>' +
+      '<h2>Theo ký hiệu (yếu nhất lên đầu)</h2>' +
+      '<table><thead><tr><th>Ký hiệu</th><th>Đúng</th><th>Sai</th><th>Tỉ lệ</th><th>Nhầm thành</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<h2>Chi tiết các lần Sai (' + failCount + ')</h2>' + cards + '</body></html>\n';
+  }
+
   function downloadZip() {
-    const count = log.reduce((n, e) => n + e.imgs.reduce((m, p) => m + (p.jpg ? 2 : 1), 0), 3);
+    const count = log.reduce((n, e) => n + e.imgs.reduce((m, p) => m + (p.jpg ? 2 : 1), 0), 4);
     if (count > ZIP_MAX_ENTRIES) throw new Error('ZIP chỉ chứa tối đa ' + ZIP_MAX_ENTRIES + ' mục.');
     const now = new Date(), when = stamp(now), enc = new TextEncoder(), pics = [];
     const testers = [...new Set(log.map(e => e.tester))];
     const summaryTester = testers.join(', ');
     const boots = Object.fromEntries(log.map(e => [e.boot, e.meta]));
-    const events = log.map((e, i) => {
+    const records = log.map((e, i) => {
       const {ok, imgs, meta, ...rest} = e;
       const list = imgs.map(p => {
         const base = 'images/' + pad(i + 1, 3) + '_' + (ok ? 'dung_' : 'sai_') + e.expected +
@@ -389,12 +544,14 @@
         return {role: p.role, roles: p.roles, boot: e.boot, seq: p.seq,
                 model_png: base + '.png', camera_jpg: p.jpg ? base + '.jpg' : null};
       });
-      return JSON.stringify({id: i + 1, verdict: ok ? 'dung' : 'sai', ...rest, images: list});
+      return {id: i + 1, verdict: ok ? 'dung' : 'sai', ...rest, images: list};
     });
+    const events = records.map(r => JSON.stringify(r));
     const fold = t => t.replace(/Đ/g, 'D').replace(/đ/g, 'd').normalize('NFD').replace(/[^A-Za-z0-9_-]/g, '');
     const who = testers.map(fold).filter(Boolean).join('_') || 'test';
     const file = 'danhgia_' + who + '_' + when.slice(0, 16).replace(/[-:]/g, '').replace('T', '_') + '.zip';
     const blob = zip([
+      ['report.html', enc.encode(htmlReport(summaryTester, when, boots, records))],
       ['summary_report.txt', enc.encode('\ufeff' + report(summaryTester, when, boots))],
       ['events.jsonl', enc.encode(events.join('\n') + '\n')],
       ['session.json', enc.encode(JSON.stringify({tester: summaryTester, exported: when, ratings: log.length, modes: MODES, ...info, boots}, null, 1))],
@@ -406,7 +563,7 @@
     a.href = url;
     a.download = file;
     a.hidden = false;
-    say('ZIP đã sẵn sàng (' + log.length + ' lần đánh giá). Chạm Tải ZIP nếu chưa tải được.');
+    say('ZIP đã sẵn sàng (' + log.length + ' lần đánh giá, kèm report.html). Chạm Tải ZIP nếu chưa tải được.');
     try { a.click(); } catch (e) { /* the visible link is still available */ }
   }
 
@@ -444,6 +601,7 @@
       o.disabled = !canRateLabel(o.value, mode);
       if (o.disabled && $('ex').value === o.value) $('ex').value = '';
     }
+    updateProgress();
   }
 
   evalState = buttons;
@@ -456,11 +614,23 @@
   $('es').onclick = () => rate(false);
   $('eu').onclick = undo;
   $('ez').onclick = exportZip;
+  if ($('en')) $('en').onclick = nextLabel;
   $('edl').onclick = e => {
     if (!e.isTrusted || $('edl').hidden) return;
     saved = true;
+    unsavedCount = 0;
     say('Đã chọn tải ' + $('edl').download + '.');
   };
+  addEventListener('keydown', e => {
+    if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName))) return;
+    const k = (e.key || '').toLowerCase();
+    if (k === 'd' && !$('ed').disabled) { e.preventDefault(); rate(true); }
+    else if (k === 's' && !$('es').disabled) { e.preventDefault(); rate(false); }
+    else if (k === 'n' && $('en') && !$('en').disabled) { e.preventDefault(); nextLabel(); }
+    else if (k === 'z' && !$('eu').disabled) { e.preventDefault(); undo(); }
+  });
   try {
     $('ew').value = localStorage.getItem(TESTER_KEY) || DEFAULT_TESTER;
   } catch (e) { /* storage can be blocked */ }

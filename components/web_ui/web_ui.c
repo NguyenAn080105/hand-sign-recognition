@@ -53,24 +53,18 @@ static esp_err_t state_handler(httpd_req_t *req)
     return err;
 }
 
-static esp_err_t cmd_handler(httpd_req_t *req)
+bool web_ui_check_same_origin(httpd_req_t *req)
 {
-    if (req->content_len > 0) {
-        ESP_LOGW(TAG, "POST /cmd: unexpected body (%u bytes)", (unsigned)req->content_len);
-        httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_send(req, NULL, 0);
-        return ESP_FAIL;   /* close connection so unread body cannot desync keep-alive */
-    }
     char hdr[64] = "", host[40] = "";
     const size_t sfs_len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
     if (sfs_len > 0) {
         if (sfs_len >= sizeof hdr ||
             httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", hdr, sizeof hdr) != ESP_OK ||
             (strcmp(hdr, "same-origin") != 0 && strcmp(hdr, "none") != 0)) {
-            ESP_LOGW(TAG, "POST /cmd: blocked cross-site request");
+            ESP_LOGW(TAG, "POST %s: blocked cross-site request", req->uri ? req->uri : "?");
             httpd_resp_set_status(req, "403 Forbidden");
             httpd_resp_send(req, NULL, 0);
-            return ESP_OK;
+            return false;
         }
     }
     const size_t org_len = httpd_req_get_hdr_value_len(req, "Origin");
@@ -84,12 +78,24 @@ static esp_err_t cmd_handler(httpd_req_t *req)
             else if (strncmp(hdr, "https://", 8) == 0) o = hdr + 8;
         }
         if (o == NULL || strcmp(o, host) != 0) {
-            ESP_LOGW(TAG, "POST /cmd: origin mismatch");
+            ESP_LOGW(TAG, "POST %s: origin mismatch", req->uri ? req->uri : "?");
             httpd_resp_set_status(req, "403 Forbidden");
             httpd_resp_send(req, NULL, 0);
-            return ESP_OK;
+            return false;
         }
     }
+    return true;
+}
+
+static esp_err_t cmd_handler(httpd_req_t *req)
+{
+    if (req->content_len > 0) {
+        ESP_LOGW(TAG, "POST /cmd: unexpected body (%u bytes)", (unsigned)req->content_len);
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_send(req, NULL, 0);
+        return ESP_FAIL;   /* close connection so unread body cannot desync keep-alive */
+    }
+    if (!web_ui_check_same_origin(req)) return ESP_OK;
 
     char q[48] = "", v[CMD_MAX] = "";
     bool ok = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&

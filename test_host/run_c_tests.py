@@ -20,7 +20,8 @@ def main():
         # The HTTP and RTOS shims are defined in test_eval_log.c.
         for header in (
             "esp_err.h", "esp_app_desc.h", "esp_heap_caps.h", "esp_log.h",
-            "esp_random.h", "freertos/FreeRTOS.h", "freertos/semphr.h",
+            "esp_random.h", "esp_check.h", "esp_timer.h", "esp_http_server.h",
+            "sdkconfig.h", "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h",
         ):
             (work / header).touch()
         # Compile the production JSON string helper without the ESP-IDF web server.
@@ -34,14 +35,17 @@ def main():
             # Match the compiler's printf attribute to MinGW's native CRT formats.
             flags.append("-D__USE_MINGW_ANSI_STDIO=0")
 
-        for test, sources in (
-            ("eval_log", []),
-            ("sign_filter", ["app/src/sign_filter.c"]),
-            ("gray_reduce", ["app/src/gray_reduce.c"]),
+        for test, sources, extra_inc in (
+            ("eval_log", [], []),
+            ("sign_filter", ["app/src/sign_filter.c"], []),
+            ("gray_reduce", ["app/src/gray_reduce.c"], []),
+            ("app_text", ["app/src/app_text.c"], []),
+            ("web_ui", [], ["-I", "components/web_ui/include"]),
         ):
             binary = work / f"test_{test}.exe"
+            inc_args = [*extra_inc, "-I", str(work), "-I", "app/inc"]
             subprocess.run(
-                [args.cc, *flags, "-I", str(work), "-I", "app/inc",
+                [args.cc, *flags, *inc_args,
                  f"test_host/test_{test}.c", *sources, "-lm", "-o", str(binary)],
                 cwd=root, check=True,
             )

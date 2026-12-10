@@ -24,6 +24,7 @@
 
 #include "esp_cli.h"
 #include "app_selftest.h"
+#include "wifi_link.h"
 
 static const char *TAG = "esp_cli";
 
@@ -94,7 +95,54 @@ static int mem_dump_cli_handler(int argc, char *argv[])
 
 static int selftest_cli_handler(int argc, char *argv[])
 {
+    (void)argc;
+    (void)argv;
     selftest_print();
+    return 0;
+}
+
+static int wifi_info_cli_handler(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    wifi_link_sta_info_t sta;
+    wifi_link_get_sta(&sta);
+    printf("WIFI_INFO ap_ip=%s sta_state=%s sta_ip=%s ap_ssid=%s\tsta_ssid=%s\n",
+           wifi_link_ip(),
+           wifi_link_sta_state_str(sta.state),
+           sta.ip[0] ? sta.ip : "-",
+           wifi_link_ssid(),
+           sta.ssid[0] ? sta.ssid : "-");
+    return 0;
+}
+
+static int wifi_set_cli_handler(int argc, char *argv[])
+{
+    if (argc < 2 || argc > 3) {
+        printf("WIFI_ERR usage: wifi-set <ssid> [password]\n");
+        return 1;
+    }
+    const char *ssid = argv[1];
+    const char *pass = (argc == 3) ? argv[2] : "";
+    esp_err_t err = wifi_link_set_sta(ssid, pass);
+    if (err != ESP_OK) {
+        printf("WIFI_ERR %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("WIFI_OK connecting ssid=%s\n", ssid);
+    return 0;
+}
+
+static int wifi_clear_cli_handler(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    esp_err_t err = wifi_link_clear_sta();
+    if (err != ESP_OK) {
+        printf("WIFI_ERR %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("WIFI_OK cleared\n");
     return 0;
 }
 
@@ -118,6 +166,21 @@ static const esp_console_cmd_t diag_cmds[] = {
         .command = "cpu-dump",
         .help = "Print FreeRTOS run time statistics",
         .func = cpu_dump_cli_handler,
+    },
+    {
+        .command = "wifi-info",
+        .help = "Print SoftAP and upstream STA Wi-Fi status (no passwords)",
+        .func = wifi_info_cli_handler,
+    },
+    {
+        .command = "wifi-set",
+        .help = "Save upstream STA Wi-Fi to NVS and connect: wifi-set <ssid> [password]",
+        .func = wifi_set_cli_handler,
+    },
+    {
+        .command = "wifi-clear",
+        .help = "Erase saved upstream STA Wi-Fi credentials from NVS",
+        .func = wifi_clear_cli_handler,
     },
 };
 
@@ -163,6 +226,6 @@ esp_err_t esp_cli_start(void)
 #endif
     ESP_RETURN_ON_ERROR(esp_console_start_repl(repl), TAG, "failed to start console REPL");
     cli_started = true;
-    ESP_LOGI(TAG, "console started: commands help, selftest, mem-dump, task-dump, cpu-dump");
+    ESP_LOGI(TAG, "console started: commands help, selftest, mem-dump, task-dump, cpu-dump, wifi-info, wifi-set, wifi-clear");
     return ESP_OK;
 }

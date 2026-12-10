@@ -3,25 +3,69 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "wifi_link";
 
+#define STA_NVS_NS       "wifi_sta"
+#define STA_KEY_SSID     "ssid"
+#define STA_KEY_PASS     "pass"
+#define STA_MAX_RETRIES  3
+#define STA_START_US     (150 * 1000LL)
+
+static const int64_t STA_BACKOFF_US[STA_MAX_RETRIES] = {
+    3LL * 1000000LL,
+    6LL * 1000000LL,
+    12LL * 1000000LL,
+};
+
 static bool s_running;
 static char s_ip[16];
 static char s_ssid[33];
+static uint32_t s_ap_subnet;
 static atomic_int s_clients;
 static wifi_link_cb_t s_cb;
 static void *s_ctx;
 
+static SemaphoreHandle_t s_mtx;
+static esp_timer_handle_t s_retry_timer;
+static bool s_sta_configured;
+static bool s_sta_pending_start;
+static int s_sta_retries;
+static wifi_link_sta_state_t s_sta_state = WIFI_LINK_STA_OFF;
+static char s_sta_ssid[33];
+static char s_sta_ip[16];
+
+static void sta_timer_cb(void *arg)
+{
+    (void)arg;
+    bool should_connect = false;
+    if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_sta_pending_start = false;
+        should_connect = s_sta_configured && (s_sta_state == WIFI_LINK_STA_CONNECTING);
+        xSemaphoreGive(s_mtx);
+    }
+    if (should_connect) {
+        esp_err_t err = esp_wifi_connect();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "STA connect attempt failed to start: %s", esp_err_to_name(err));
+        }
+    }
+}
+
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         const wifi_event_ap_staconnected_t *e = data;
         int n = atomic_fetch_add(&s_clients, 1) + 1;
@@ -36,6 +80,63 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
         const ip_event_ap_staipassigned_t *e = data;
         ESP_LOGI(TAG, "client got " IPSTR ", web page at http://%s", IP2STR(&e->ip), s_ip);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *e = data;
+        int64_t delay_us = 0;
+        int attempt = 0;
+        bool gave_up = false;
+        char ssid_copy[33] = "";
+        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+            if (s_sta_configured && !s_sta_pending_start) {
+                s_sta_ip[0] = '\0';
+                snprintf(ssid_copy, sizeof ssid_copy, "%s", s_sta_ssid);
+                if (s_sta_retries < STA_MAX_RETRIES) {
+                    s_sta_state = WIFI_LINK_STA_CONNECTING;
+                    delay_us = STA_BACKOFF_US[s_sta_retries];
+                    s_sta_retries++;
+                    attempt = s_sta_retries;
+                } else {
+                    s_sta_state = WIFI_LINK_STA_FAILED;
+                    gave_up = true;
+                }
+            }
+            xSemaphoreGive(s_mtx);
+        }
+        if (delay_us > 0 && s_retry_timer) {
+            ESP_LOGW(TAG, "STA '%s' disconnected (reason=%d), retry %d/%d in %d s",
+                     ssid_copy, e->reason, attempt, STA_MAX_RETRIES, (int)(delay_us / 1000000LL));
+            (void)esp_timer_stop(s_retry_timer);
+            (void)esp_timer_start_once(s_retry_timer, delay_us);
+        } else if (gave_up) {
+            ESP_LOGW(TAG, "STA '%s' unreachable (reason=%d); stopped scanning so SoftAP stays smooth at http://%s",
+                     ssid_copy, e->reason, s_ip);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *e = data;
+        char ip_buf[16];
+        char ssid_copy[33] = "";
+        snprintf(ip_buf, sizeof ip_buf, IPSTR, IP2STR(&e->ip_info.ip));
+        if (s_retry_timer) (void)esp_timer_stop(s_retry_timer);
+        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+            s_sta_retries = 0;
+            s_sta_pending_start = false;
+            s_sta_state = WIFI_LINK_STA_CONNECTED;
+            snprintf(s_sta_ip, sizeof s_sta_ip, "%s", ip_buf);
+            snprintf(ssid_copy, sizeof ssid_copy, "%s", s_sta_ssid);
+            xSemaphoreGive(s_mtx);
+        }
+        ESP_LOGI(TAG, "STA connected to '%s': web page at http://%s", ssid_copy, ip_buf);
+        if ((e->ip_info.ip.addr & e->ip_info.netmask.addr) == s_ap_subnet) {
+            ESP_LOGW(TAG, "STA subnet overlaps SoftAP (%s/24); use http://%s on the upstream network", s_ip, ip_buf);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+            s_sta_ip[0] = '\0';
+            if (s_sta_configured && s_sta_state == WIFI_LINK_STA_CONNECTED) {
+                s_sta_state = WIFI_LINK_STA_CONNECTING;
+            }
+            xSemaphoreGive(s_mtx);
+        }
     }
 }
 
@@ -50,17 +151,77 @@ static esp_err_t nvs_init(void)
     return err;
 }
 
-/* Static AP address: stop the DHCP server, set the address, start it again. */
+static bool load_sta_nvs(char *ssid, size_t ssid_cap, char *pass, size_t pass_cap)
+{
+    ssid[0] = '\0';
+    pass[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(STA_NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+    size_t slen = ssid_cap;
+    esp_err_t err = nvs_get_str(h, STA_KEY_SSID, ssid, &slen);
+    if (err == ESP_OK && ssid[0] != '\0') {
+        size_t plen = pass_cap;
+        if (nvs_get_str(h, STA_KEY_PASS, pass, &plen) != ESP_OK) pass[0] = '\0';
+    } else {
+        ssid[0] = '\0';
+    }
+    nvs_close(h);
+    return ssid[0] != '\0';
+}
+
+static esp_err_t save_sta_nvs(const char *ssid, const char *pass)
+{
+    nvs_handle_t h;
+    ESP_RETURN_ON_ERROR(nvs_open(STA_NVS_NS, NVS_READWRITE, &h), TAG, "nvs_open failed");
+    esp_err_t err = nvs_set_str(h, STA_KEY_SSID, ssid);
+    if (err == ESP_OK) err = nvs_set_str(h, STA_KEY_PASS, pass);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+static esp_err_t erase_sta_nvs(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(STA_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    err = nvs_erase_all(h);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+/* Static AP address without DHCP router/DNS offer so phones keep cellular Internet on SoftAP fallback. */
 static esp_err_t set_ap_ip(esp_netif_t *ap, const char *ip)
 {
     esp_netif_ip_info_t info = { 0 };
     ESP_RETURN_ON_ERROR(esp_netif_str_to_ip4(ip, &info.ip), TAG, "invalid AP IP '%s'", ip);
-    info.gw = info.ip;
+    info.gw.addr = 0;
     esp_netif_set_ip4_addr(&info.netmask, 255, 255, 255, 0);
+    s_ap_subnet = info.ip.addr & info.netmask.addr;
+
     esp_err_t err = esp_netif_dhcps_stop(ap);
     if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) return err;
     ESP_RETURN_ON_ERROR(esp_netif_set_ip_info(ap, &info), TAG, "esp_netif_set_ip_info failed");
+    uint8_t dhcps_off = 0;
+    (void)esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS,
+                                 &dhcps_off, sizeof dhcps_off);
+    (void)esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                 &dhcps_off, sizeof dhcps_off);
     return esp_netif_dhcps_start(ap);
+}
+
+static esp_err_t configure_sta_if(const char *ssid, const char *pass)
+{
+    wifi_config_t sc = { 0 };
+    const size_t slen = strlen(ssid), plen = strlen(pass);
+    memcpy(sc.sta.ssid, ssid, slen);
+    memcpy(sc.sta.password, pass, plen);
+    sc.sta.threshold.authmode = plen ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    sc.sta.pmf_cfg.capable = true;
+    sc.sta.pmf_cfg.required = false;
+    return esp_wifi_set_config(WIFI_IF_STA, &sc);
 }
 
 esp_err_t wifi_link_start(const wifi_link_config_t *cfg)
@@ -76,18 +237,28 @@ esp_err_t wifi_link_start(const wifi_link_config_t *cfg)
     ESP_RETURN_ON_ERROR(nvs_init(), TAG, "nvs_flash_init failed");
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "esp_netif_init failed");
     esp_err_t err = esp_event_loop_create_default();
-    ESP_RETURN_ON_FALSE(err == ESP_OK || err == ESP_ERR_INVALID_STATE, err, TAG,   /* may already exist */
+    ESP_RETURN_ON_FALSE(err == ESP_OK || err == ESP_ERR_INVALID_STATE, err, TAG,
                         "esp_event_loop_create_default failed");
+
+    s_mtx = xSemaphoreCreateMutex();
+    ESP_RETURN_ON_FALSE(s_mtx != NULL, ESP_ERR_NO_MEM, TAG, "no memory for wifi mutex");
+    const esp_timer_create_args_t targs = {
+        .callback = sta_timer_cb,
+        .name = "wifi_sta_retry",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&targs, &s_retry_timer), TAG, "esp_timer_create failed");
 
     esp_netif_t *ap = esp_netif_create_default_wifi_ap();
     ESP_RETURN_ON_FALSE(ap != NULL, ESP_FAIL, TAG, "failed to create the AP netif");
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    ESP_RETURN_ON_FALSE(sta != NULL, ESP_FAIL, TAG, "failed to create the STA netif");
     ESP_RETURN_ON_ERROR(set_ap_ip(ap, cfg->ip), TAG, "failed to set the AP address");
 
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&init_cfg), TAG, "esp_wifi_init failed");
     ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL), TAG,
                         "failed to register the WiFi event handler");
-    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, on_wifi_event, NULL), TAG,
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL), TAG,
                         "failed to register the IP event handler");
 
     wifi_config_t wc = { 0 };
@@ -100,8 +271,22 @@ esp_err_t wifi_link_start(const wifi_link_config_t *cfg)
     wc.ap.pmf_cfg.required = false;
 
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "esp_wifi_set_storage failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "esp_wifi_set_mode failed");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &wc), TAG, "esp_wifi_set_config failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA), TAG, "esp_wifi_set_mode failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &wc), TAG, "esp_wifi_set_config AP failed");
+
+    char saved_ssid[33], saved_pass[64];
+    const bool has_sta = load_sta_nvs(saved_ssid, sizeof saved_ssid, saved_pass, sizeof saved_pass);
+    if (has_sta) {
+        if (configure_sta_if(saved_ssid, saved_pass) == ESP_OK) {
+            s_sta_configured = true;
+            s_sta_retries = 0;
+            s_sta_state = WIFI_LINK_STA_CONNECTING;
+            snprintf(s_sta_ssid, sizeof s_sta_ssid, "%s", saved_ssid);
+            s_sta_ip[0] = '\0';
+        }
+        memset(saved_pass, 0, sizeof saved_pass);
+    }
+
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "esp_wifi_start failed");
     err = esp_wifi_set_max_tx_power(cfg->tx_power);
     if (err != ESP_OK) ESP_LOGW(TAG, "esp_wifi_set_max_tx_power(%d) failed: %s", cfg->tx_power, esp_err_to_name(err));
@@ -111,9 +296,95 @@ esp_err_t wifi_link_start(const wifi_link_config_t *cfg)
     snprintf(s_ip, sizeof s_ip, "%s", cfg->ip);
     snprintf(s_ssid, sizeof s_ssid, "%s", cfg->ssid);
     s_running = true;
-    ESP_LOGI(TAG, "access point up: ssid='%s' (%s) channel=%d, web page at http://%s",
-             s_ssid, pass_len ? "WPA2" : "open", cfg->channel, s_ip);
+
+    if (s_sta_configured) {
+        ESP_LOGI(TAG, "access point up: ssid='%s' (%s) ch=%d, http://%s | connecting STA '%s'",
+                 s_ssid, pass_len ? "WPA2" : "open", cfg->channel, s_ip, s_sta_ssid);
+        (void)esp_wifi_connect();
+    } else {
+        ESP_LOGI(TAG, "access point up: ssid='%s' (%s) ch=%d, http://%s (no STA saved)",
+                 s_ssid, pass_len ? "WPA2" : "open", cfg->channel, s_ip);
+    }
     return ESP_OK;
+}
+
+esp_err_t wifi_link_set_sta(const char *ssid, const char *password)
+{
+    ESP_RETURN_ON_FALSE(s_running, ESP_ERR_INVALID_STATE, TAG, "wifi_link not started");
+    ESP_RETURN_ON_FALSE(ssid != NULL, ESP_ERR_INVALID_ARG, TAG, "null SSID");
+    const char *pass = password ? password : "";
+    const size_t slen = strlen(ssid), plen = strlen(pass);
+    ESP_RETURN_ON_FALSE(slen >= 1 && slen <= 32, ESP_ERR_INVALID_ARG, TAG, "STA SSID must be 1..32 characters");
+    ESP_RETURN_ON_FALSE(plen == 0 || (plen >= 8 && plen <= 63), ESP_ERR_INVALID_ARG, TAG,
+                        "STA password must be empty or 8..63 characters");
+
+    ESP_RETURN_ON_ERROR(save_sta_nvs(ssid, pass), TAG, "failed to save STA credentials to NVS");
+
+    if (s_retry_timer) (void)esp_timer_stop(s_retry_timer);
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    s_sta_configured = true;
+    s_sta_pending_start = true;
+    s_sta_retries = 0;
+    s_sta_state = WIFI_LINK_STA_CONNECTING;
+    snprintf(s_sta_ssid, sizeof s_sta_ssid, "%s", ssid);
+    s_sta_ip[0] = '\0';
+    xSemaphoreGive(s_mtx);
+
+    (void)esp_wifi_disconnect();
+    esp_err_t err = configure_sta_if(ssid, pass);
+    if (err != ESP_OK) {
+        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+            s_sta_pending_start = false;
+            s_sta_state = WIFI_LINK_STA_FAILED;
+            xSemaphoreGive(s_mtx);
+        }
+        return err;
+    }
+    ESP_LOGI(TAG, "STA credentials saved for '%s'; connecting...", ssid);
+    return esp_timer_start_once(s_retry_timer, STA_START_US);
+}
+
+esp_err_t wifi_link_clear_sta(void)
+{
+    ESP_RETURN_ON_FALSE(s_running, ESP_ERR_INVALID_STATE, TAG, "wifi_link not started");
+    if (s_retry_timer) (void)esp_timer_stop(s_retry_timer);
+    ESP_RETURN_ON_ERROR(erase_sta_nvs(), TAG, "failed to erase STA NVS");
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) == pdTRUE) {
+        s_sta_configured = false;
+        s_sta_pending_start = false;
+        s_sta_retries = 0;
+        s_sta_state = WIFI_LINK_STA_OFF;
+        s_sta_ssid[0] = '\0';
+        s_sta_ip[0] = '\0';
+        xSemaphoreGive(s_mtx);
+    }
+    (void)esp_wifi_disconnect();
+    ESP_LOGI(TAG, "STA credentials cleared; SoftAP remains at http://%s", s_ip);
+    return ESP_OK;
+}
+
+void wifi_link_get_sta(wifi_link_sta_info_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->state = WIFI_LINK_STA_OFF;
+    if (!s_mtx) return;
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        out->state = s_sta_state;
+        snprintf(out->ssid, sizeof out->ssid, "%s", s_sta_ssid);
+        snprintf(out->ip, sizeof out->ip, "%s", s_sta_ip);
+        xSemaphoreGive(s_mtx);
+    }
+}
+
+const char *wifi_link_sta_state_str(wifi_link_sta_state_t st)
+{
+    switch (st) {
+        case WIFI_LINK_STA_CONNECTING: return "conn";
+        case WIFI_LINK_STA_CONNECTED:  return "ok";
+        case WIFI_LINK_STA_FAILED:     return "fail";
+        default:                       return "off";
+    }
 }
 
 bool wifi_link_running(void) { return s_running; }
@@ -127,5 +398,15 @@ void wifi_link_log_status(void)
         ESP_LOGW(TAG, "access point not running");
         return;
     }
-    ESP_LOGI(TAG, "access point '%s' at http://%s, clients=%d", s_ssid, s_ip, wifi_link_clients());
+    wifi_link_sta_info_t sta;
+    wifi_link_get_sta(&sta);
+    if (sta.state == WIFI_LINK_STA_CONNECTED) {
+        ESP_LOGI(TAG, "AP '%s' http://%s (clients=%d) | STA '%s' http://%s",
+                 s_ssid, s_ip, wifi_link_clients(), sta.ssid, sta.ip);
+    } else if (sta.ssid[0] != '\0') {
+        ESP_LOGI(TAG, "AP '%s' http://%s (clients=%d) | STA '%s' (%s)",
+                 s_ssid, s_ip, wifi_link_clients(), sta.ssid, wifi_link_sta_state_str(sta.state));
+    } else {
+        ESP_LOGI(TAG, "AP '%s' http://%s (clients=%d)", s_ssid, s_ip, wifi_link_clients());
+    }
 }

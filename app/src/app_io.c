@@ -198,10 +198,13 @@ static const char PAGE[] =
 "#box{position:absolute;border:2px solid #ffd166;box-sizing:border-box;pointer-events:none}"
 "#inp{width:144px;height:144px;image-rendering:pixelated;border-radius:8px;background:#000;filter:grayscale(1)}"
 ".cap{font-size:13px;color:#9fb3a8;margin-top:4px}"
-"select,#ew{font-size:16px;background:#1a2320;color:#e8efe9;border:0;border-radius:6px;padding:4px}"
-"#ew{width:8ch}"
+"select,#ew,#wssid,#wpass{font-size:15px;background:#1a2320;color:#e8efe9;border:1px solid #2f4039;border-radius:6px;padding:5px 8px}"
+"#ew{width:8ch}#wssid,#wpass{width:16ch}"
 "#edl{color:#e8efe9;background:#24312c;border-radius:8px;padding:6px 10px;font-size:14px}"
-"button:disabled{opacity:.5}#em{white-space:pre-line}"
+"details#wcfg{margin-top:12px;background:#161f1c;border-radius:10px;padding:8px 12px}"
+"details#wcfg summary{cursor:pointer;font-size:14px;color:#9fb3a8;list-style:none}"
+"details#wcfg summary b{color:#e8efe9}#wlink{color:#7fd1b0;margin-left:8px;font-weight:bold}"
+"button:disabled{opacity:.5}#em,#wmsg{white-space:pre-line}"
 "</style></head><body>"
 "<h3>Nhận diện ngôn ngữ ký hiệu tay – ESP32-S3</h3>"
 "<div class=\"row\"><span class=\"tag\">Trạng thái: <b id=\"s\">-</b></span></div>"
@@ -234,12 +237,22 @@ static const char PAGE[] =
 "<button class=\"alt\" onclick=\"c('clear')\">Xoá hết</button></div>"
 /* Rating of the recognition, handled by app/web/eval.js */
 "<div class=\"row\"><span class=\"tag\">Đang thử: <select id=\"ex\"><option value=\"\">-</option></select></span>"
-"<button id=\"ed\" disabled>Đúng</button><button id=\"es\" class=\"alt\" disabled>Sai</button>"
-"<span class=\"tag\">Đúng <b id=\"nd\">0</b> · Sai <b id=\"ns\">0</b></span>"
-"<button class=\"sm\" id=\"eu\" disabled>Bỏ lần cuối</button>"
+"<button class=\"sm\" id=\"en\" title=\"Ký hiệu chưa thử tiếp theo (phím N)\">Tiếp (N)</button>"
+"<button id=\"ed\" disabled title=\"Phím D\">Đúng</button><button id=\"es\" class=\"alt\" disabled title=\"Phím S\">Sai</button>"
+"<span class=\"tag\">Đúng <b id=\"nd\">0</b> · Sai <b id=\"ns\">0</b> · <b id=\"ep\">0/0</b></span>"
+"<button class=\"sm\" id=\"eu\" disabled title=\"Phím Z\">Bỏ lần cuối</button>"
 "<input id=\"ew\" value=\"nguyen\" maxlength=\"48\" aria-label=\"Tên người thử\">"
 "<button class=\"sm\" id=\"ez\" disabled>Xuất ZIP</button><a id=\"edl\" hidden>Tải ZIP</a></div>"
-"<div class=\"cap\" id=\"em\">Chọn ký hiệu đang làm rồi bấm Đúng hoặc Sai.</div>"
+"<div class=\"cap\" id=\"em\">Chọn ký hiệu đang làm rồi bấm Đúng (D), Sai (S) hoặc Tiếp (N).</div>"
+"<details id=\"wcfg\"><summary>Wi-Fi ngoài (giữ Internet): <b id=\"wst\">chưa cài</b>"
+"<a id=\"wlink\" hidden target=\"_blank\"></a></summary>"
+"<div class=\"row\" style=\"margin:8px 0 4px\">"
+"<input id=\"wssid\" maxlength=\"32\" placeholder=\"Tên Wi-Fi 2.4GHz\" autocomplete=\"off\">"
+"<input id=\"wpass\" type=\"password\" maxlength=\"63\" placeholder=\"Mật khẩu (8-63 ký tự)\" autocomplete=\"off\">"
+"<button class=\"sm\" onclick=\"wsave()\">Lưu &amp; nối</button>"
+"<button class=\"sm alt\" onclick=\"wclr()\">Quên Wi-Fi</button></div>"
+"<div class=\"cap\" id=\"wmsg\">Nhập Wi-Fi 2.4 GHz (nhà/hotspot). ESP tự nhớ vào NVS; mất mạng vẫn dự phòng tại 192.168.4.1.</div>"
+"</details>"
 "<script>"
 "const $=i=>document.getElementById(i);"
 "const ST={ready:['Sẵn sàng','ok'],boot:['Đang khởi động...','wait'],camera:['Đang chờ camera...','wait'],fault:['Lỗi: model không chạy','err']};"
@@ -258,9 +271,24 @@ static const char PAGE[] =
 "$('gv').textContent=s.lang=='en'?'English':'Tiếng Việt';$('lg').style.display=s.mi==0?'':'none';"
 "$('lv').className=s.lang=='vi'?'on':'';$('le').className=s.lang=='en'?'on':'';"
 "$('t').textContent=s.text;$('w').textContent=s.word;$('m').textContent=s.mode;"
-"$('l').textContent=s.last||'-';$('p').textContent=s.last?s.pct+'%':'';$('n').textContent=s.n;S=s;}"
+"$('l').textContent=s.last||'-';$('p').textContent=s.last?s.pct+'%':'';$('n').textContent=s.n;"
+"const wl=$('wlink'),ws=$('wst');"
+"if(s.wi==='ok'&&s.wip){ws.textContent='đã nối '+s.ws;wl.textContent='http://'+s.wip;wl.href='http://'+s.wip;wl.hidden=false;}"
+"else if(s.wi==='conn'){ws.textContent='đang nối '+s.ws+'...';wl.hidden=true;}"
+"else if(s.wi==='fail'){ws.textContent='không nối được '+s.ws;wl.hidden=true;}"
+"else{ws.textContent='chưa cài';wl.hidden=true;}"
+"S=s;}"
 "catch(e){S=null;$('s').textContent='Mất kết nối';$('s').className='err';}evalState();"
 "setTimeout(u,300)}u();"
+"async function wpost(body,okMsg){const m=$('wmsg');m.textContent='Đang gửi...';try{"
+"const r=await fetch('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});"
+"const j=await r.json();m.textContent=j.ok?okMsg:('Lỗi: '+(j.err||'không hợp lệ'));"
+"}catch(e){m.textContent='Không gửi được tới board.';}}"
+"function wsave(){const s=$('wssid').value.trim(),p=$('wpass').value;"
+"if(!s){$('wmsg').textContent='Hãy nhập tên Wi-Fi.';return;}"
+"if(p.length>0&&p.length<8){$('wmsg').textContent='Mật khẩu WPA2 cần 8-63 ký tự (hoặc để trống nếu mở).';return;}"
+"$('wpass').value='';wpost('s='+encodeURIComponent(s)+'&p='+encodeURIComponent(p),'Đã lưu '+s+'. Đang kết nối...');}"
+"function wclr(){$('wpass').value='';wpost('clear=1','Đã xóa Wi-Fi ngoài.');}"
 /* Camera: MJPEG stream from port 81 (reconnects after an error). The yellow box is the square the
  * model sees; the canvas copies that square at the model resolution, in gray, every 150 ms. */
 "let on=true;const im=$('cam'),cx=$('inp').getContext('2d');"
@@ -351,22 +379,133 @@ io_cmd_t app_io_get_cmd(void) {
   return IO_CMD_NONE;
 }
 
+static int hex_val(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static bool form_decode_field(const char *src, size_t len, char *dst, size_t cap) {
+  if (!dst || cap == 0) return false;
+  size_t out = 0;
+  for (size_t i = 0; i < len; i++) {
+    char ch = src[i];
+    if (ch == '+') {
+      ch = ' ';
+    } else if (ch == '%') {
+      if (i + 2 >= len) return false;
+      int hi = hex_val(src[i + 1]), lo = hex_val(src[i + 2]);
+      if (hi < 0 || lo < 0) return false;
+      int v = (hi << 4) | lo;
+      if (v == 0) return false;  // reject embedded NUL
+      ch = (char)v;
+      i += 2;
+    }
+    if (out + 1 >= cap) return false;
+    dst[out++] = ch;
+  }
+  dst[out] = '\0';
+  return true;
+}
+
+static esp_err_t wifi_json_resp(httpd_req_t *req, const char *status, const char *body) {
+  httpd_resp_set_status(req, status);
+  httpd_resp_set_type(req, "application/json; charset=utf-8");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, body, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t wifi_handler(httpd_req_t *req) {
+  if (!web_ui_check_same_origin(req)) return ESP_OK;
+  if (req->content_len == 0 || req->content_len > 320) {
+    (void)wifi_json_resp(req, "400 Bad Request", "{\"ok\":false,\"err\":\"body size\"}");
+    return ESP_FAIL;  // close socket so unread body cannot desync keep-alive
+  }
+  char body[321];
+  size_t got = 0;
+  int timeouts = 0;
+  while (got < req->content_len) {
+    int r = httpd_req_recv(req, body + got, req->content_len - got);
+    if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= 3) continue;
+    if (r <= 0) {
+      memset(body, 0, sizeof body);
+      return ESP_FAIL;
+    }
+    got += (size_t)r;
+  }
+  body[got] = '\0';
+
+  bool do_clear = false;
+  bool has_s = false;
+  char ssid[33] = "";
+  char pass[64] = "";
+  bool parse_ok = true;
+
+  const char *p = body;
+  while (*p && parse_ok) {
+    const char *amp = strchr(p, '&');
+    size_t seg = amp ? (size_t)(amp - p) : strlen(p);
+    const char *eq = memchr(p, '=', seg);
+    if (eq) {
+      size_t klen = (size_t)(eq - p);
+      const char *val = eq + 1;
+      size_t vlen = seg - klen - 1;
+      if (klen == 5 && memcmp(p, "clear", 5) == 0 && vlen == 1 && val[0] == '1') {
+        do_clear = true;
+      } else if (klen == 1 && p[0] == 's') {
+        has_s = true;
+        parse_ok = form_decode_field(val, vlen, ssid, sizeof ssid);
+      } else if (klen == 1 && p[0] == 'p') {
+        parse_ok = form_decode_field(val, vlen, pass, sizeof pass);
+      }
+    }
+    p = amp ? amp + 1 : p + seg;
+  }
+  memset(body, 0, sizeof body);
+
+  esp_err_t ret = ESP_OK;
+  if (!parse_ok) {
+    ret = wifi_json_resp(req, "400 Bad Request", "{\"ok\":false,\"err\":\"invalid encoding or length\"}");
+  } else if (do_clear) {
+    esp_err_t err = wifi_link_clear_sta();
+    ret = (err == ESP_OK)
+        ? wifi_json_resp(req, "200 OK", "{\"ok\":true}")
+        : wifi_json_resp(req, "500 Internal Server Error", "{\"ok\":false,\"err\":\"clear failed\"}");
+  } else if (!has_s || ssid[0] == '\0') {
+    ret = wifi_json_resp(req, "400 Bad Request", "{\"ok\":false,\"err\":\"missing ssid\"}");
+  } else {
+    esp_err_t err = wifi_link_set_sta(ssid, pass);
+    ret = (err == ESP_OK)
+        ? wifi_json_resp(req, "200 OK", "{\"ok\":true}")
+        : wifi_json_resp(req, "400 Bad Request", "{\"ok\":false,\"err\":\"invalid ssid or password\"}");
+  }
+  memset(pass, 0, sizeof pass);
+  return ret;
+}
+
 void app_io_publish(const io_view_t *v) {
-  static char t[820], w[210], buf[1200];  // only the application task publishes
-  char m[40], l[32], s[24], g[8];
+  static char t[820], w[210], buf[1400];  // only the application task publishes
+  char m[40], l[32], s[24], g[8], ws[72], wip[24];
   if (!web_ui_running()) return;
+  wifi_link_sta_info_t sta;
+  wifi_link_get_sta(&sta);
   web_ui_json_str(s, sizeof(s), v->status);
   web_ui_json_str(t, sizeof(t), v->text);
   web_ui_json_str(w, sizeof(w), v->word);
   web_ui_json_str(m, sizeof(m), v->mode);
   web_ui_json_str(g, sizeof(g), v->lang);
   web_ui_json_str(l, sizeof(l), v->last);
+  web_ui_json_str(ws, sizeof(ws), sta.ssid);
+  web_ui_json_str(wip, sizeof(wip), sta.ip);
   int len = snprintf(buf, sizeof(buf),
                      "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"mi\":%d,\"lang\":%s,\"last\":%s,\"pct\":%d,"
-                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"sq\":%" PRIu64 ",\"gen\":%" PRIu64 ",\"boot\":\"%08x\"}",
+                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"sq\":%" PRIu64 ",\"gen\":%" PRIu64
+                     ",\"boot\":\"%08x\",\"wi\":\"%s\",\"ws\":%s,\"wip\":%s}",
                      s, t, w, m, v->mode_id, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
                      (int)app_camera_get_vflip(), APP_CAMERA_VFLIP, (int)app_camera_get_hmirror(), APP_CAMERA_HMIRROR,
-                     v->seq, v->gen, (unsigned)eval_log_boot_id());
+                     v->seq, v->gen, (unsigned)eval_log_boot_id(),
+                     wifi_link_sta_state_str(sta.state), ws, wip);
   if (len < 0 || (size_t)len >= sizeof(buf)) {
     ESP_LOGW(TAG, "web state truncated (len=%d)", len);
     return;
@@ -440,7 +579,7 @@ esp_err_t app_io_init(void) {
 
   if (err == ESP_OK) {
     web_ui_config_t uc = WEB_UI_DEFAULT_CONFIG(PAGE);
-    uc.state_max = 1200;
+    uc.state_max = 1400;
     uc.on_cmd = on_web_cmd;
     err = web_ui_start(&uc);
     if (err == ESP_OK) {
@@ -449,6 +588,11 @@ esp_err_t app_io_init(void) {
       if (snap_err != ESP_OK) {
         ESP_LOGW(TAG, "failed to register /snap_model (%s): continuing without model snapshot",
                  esp_err_to_name(snap_err));
+      }
+      const httpd_uri_t wifi_uri = {.uri = "/wifi", .method = HTTP_POST, .handler = wifi_handler};
+      esp_err_t wifi_err = web_ui_add_handler(&wifi_uri);
+      if (wifi_err != ESP_OK) {
+        ESP_LOGW(TAG, "failed to register /wifi (%s): STA web setup unavailable", esp_err_to_name(wifi_err));
       }
       const esp_err_t eval_err = eval_log_register_web();
       if (eval_err != ESP_OK) ESP_LOGW(TAG, "rating endpoints: %s", esp_err_to_name(eval_err));

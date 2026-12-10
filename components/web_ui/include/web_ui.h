@@ -45,6 +45,10 @@ esp_err_t web_ui_set_state(const char *json);
 /* Registers an extra endpoint; call after web_ui_start(). */
 esp_err_t web_ui_add_handler(const httpd_uri_t *uri);
 
+/* Rejects cross-site POST requests (Sec-Fetch-Site / Origin != Host) with 403 Forbidden.
+ * Returns true if the request is allowed to proceed, false if a 403 response was already sent. */
+bool      web_ui_check_same_origin(httpd_req_t *req);
+
 /*
  * MJPEG video: GET http://<ip>:<port>/stream (multipart/x-mixed-replace, shown by an <img> tag).
  * Runs on its own HTTP server so a video never blocks the page; every viewer gets its own task

@@ -25,13 +25,26 @@ typedef enum {
     WIFI_LINK_EV_CLIENT_LEFT,
 } wifi_link_event_t;
 
+typedef enum {
+    WIFI_LINK_STA_OFF = 0,        /* no upstream WiFi configured */
+    WIFI_LINK_STA_CONNECTING,     /* connecting / retrying upstream WiFi */
+    WIFI_LINK_STA_CONNECTED,      /* connected with valid IPv4 address */
+    WIFI_LINK_STA_FAILED,         /* retry budget exhausted; SoftAP remains up */
+} wifi_link_sta_state_t;
+
+typedef struct {
+    wifi_link_sta_state_t state;
+    char ssid[33];
+    char ip[16];                  /* "" unless WIFI_LINK_STA_CONNECTED */
+} wifi_link_sta_info_t;
+
 /* Called from the ESP-IDF event task: keep it short and non-blocking. */
 typedef void (*wifi_link_cb_t)(wifi_link_event_t ev, int clients, void *ctx);
 
 typedef struct {
     const char *ssid;           /* 1..32 characters */
     const char *password;       /* 8..63 characters (WPA2), or "" for an open network */
-    const char *ip;             /* AP address, also gateway and DNS for the clients */
+    const char *ip;             /* AP address */
     uint8_t channel;            /* 1..13 */
     uint8_t max_clients;        /* 1..10 */
     int8_t tx_power;            /* units of 0.25 dBm, 8..84; lower = less supply droop */
@@ -45,13 +58,21 @@ typedef struct {
     .on_event = NULL, .ctx = NULL,                                             \
 }
 
-/* Initializes NVS, netif, the event loop and WiFi, and starts the access point. */
+/* Initializes NVS, netif, the event loop and WiFi (AP+STA), starts SoftAP and reconnects saved STA if any. */
 esp_err_t   wifi_link_start(const wifi_link_config_t *cfg);
 bool        wifi_link_running(void);
-const char *wifi_link_ip(void);         /* "" until started */
-const char *wifi_link_ssid(void);
+const char *wifi_link_ip(void);         /* SoftAP IP, "" until started */
+const char *wifi_link_ssid(void);       /* SoftAP SSID */
 int         wifi_link_clients(void);    /* stations connected to the AP */
 void        wifi_link_log_status(void);
+
+/* Saves upstream WiFi credentials in NVS and starts connecting immediately. Never logs the password. */
+esp_err_t   wifi_link_set_sta(const char *ssid, const char *password);
+/* Clears saved upstream WiFi credentials from NVS and disconnects STA. */
+esp_err_t   wifi_link_clear_sta(void);
+/* Thread-safe snapshot of current STA status, SSID and IPv4 (never exposes password). */
+void        wifi_link_get_sta(wifi_link_sta_info_t *out);
+const char *wifi_link_sta_state_str(wifi_link_sta_state_t st);
 
 #ifdef __cplusplus
 }
