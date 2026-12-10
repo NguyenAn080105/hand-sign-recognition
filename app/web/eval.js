@@ -623,7 +623,8 @@
   };
   addEventListener('keydown', e => {
     if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
-    if ($('mdl') && !$('mdl').hidden) return;
+    if (($('mdl') && !$('mdl').hidden) || ($('wifiModal') && !$('wifiModal').hidden) || ($('cfgModal') && !$('cfgModal').hidden)) return;
+    if (($('testWrap') && $('testWrap').hidden) || ($('rateBody') && $('rateBody').hidden)) return;
     const t = e.target;
     if (t && (t.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName))) return;
     const k = (e.key || '').toLowerCase();

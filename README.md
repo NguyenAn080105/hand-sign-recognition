@@ -28,9 +28,11 @@ and a web page that shows the result.
   the on-board microSD card, in Vietnamese (folder `01`) or English (folder `02`, falls back to
   `01`), by mode (see the table above). Without a card, or for a missing clip, the firmware beeps instead.
   A DFPlayer Mini driver is also available as an alternative player.
-- **Web page:** the board runs its own WiFi network `HandSign-ESP32` (password `handsign123`) and
-  serves a page at **http://192.168.4.1** with the system status, the live text and buttons for
-  the input mode, space, delete, confirm and clear. No router or hotspot is needed.
+- **Web page:** the board runs in AP+STA mode (SoftAP fallback `HandSign-ESP32` at
+  **http://192.168.4.1** plus NVS-saved external 2.4 GHz Wi-Fi via built-in web auto-scan) and
+  serves a high-contrast Light/Dark UI with direct font-size scaling (`A-`/`A+`), input mode and
+  text controls, a dedicated **Kết nối Wi-Fi** modal (`POST /wifi`, `GET /wifi_scan`), and a
+  hidden-by-default **Test** drawer (`?test=1`) requiring tester selection before rating/ZIP export.
 - **Startup self-test** with sound cues: a beep at power-on, every module is checked, then
   "sẵn sàng" when the system is ready (see [Startup](#startup)).
 
@@ -50,8 +52,8 @@ components/
   sd_audio/             reads clips from the on-board microSD slot, decodes MP3/WAV (libhelix-mp3)
   dfplayer/             DFPlayer Mini driver (UART + BUSY pin, non-blocking play queue)
   audio_player/         non-blocking I2S player: tone sequences and MP3/WAV files, I2S clock check
-  wifi_link/            WiFi access point (SoftAP) with a fixed IP and client join/leave events
-  web_ui/               HTTP server: one HTML page, a JSON /state document, POST /cmd commands, extra endpoints
+  wifi_link/            AP+STA WiFi (SoftAP + NVS-saved STA + non-blocking 2.4 GHz scan)
+  web_ui/               HTTP server: HTML page, /state JSON, POST /cmd (same-origin checked), extra endpoints
 test/
   max98357a_hw/         tests the MAX98357A wiring and speaker with test tones
   sd_audio_hw/          reads every clip from the microSD card and plays it on the MAX98357A

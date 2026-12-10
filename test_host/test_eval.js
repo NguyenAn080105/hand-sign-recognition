@@ -284,14 +284,22 @@ async function verifyRebootAndWebView() {
 }
 
 async function main() {
-  assert.match(page, /#ew\{width:8ch\}/);
-  assert.match(page, /id=\\"ew\\" value=\\"nguyen\\"/);
-  assert.match(page, /Xuất ZIP<\/button><a id=\\"edl\\" hidden>Tải ZIP<\/a><\/div>/);
+  assert.match(page, /id=\\"testWrap\\" hidden/);
+  assert.match(page, /id=\\"whoPicker\\"/);
+  assert.match(page, /id=\\"rateBody\\" hidden/);
+  assert.match(page, /id=\\"ew\\" type=\\"text\\" value=\\"nguyen\\"/);
+  assert.match(page, /id=\\"edl\\" hidden>Tải ZIP<\/a>/);
   assert.match(page, /fetch\('\/cmd\?c='\+x,\{method:'POST'\}\)/);
   assert.match(page, /fetch\('\/wifi',\{method:'POST'/);
-  assert.match(page, /id=\\"wcfg\\"/);
+  assert.match(page, /fetch\('\/wifi_scan'/);
+  assert.match(page, /id=\\"wifiModal\\" hidden/);
+  assert.match(page, /id=\\"fsDown\\"/);
+  assert.match(page, /id=\\"fsUp\\"/);
+  assert.match(page, /id=\\"th\\"/);
+  assert.match(page, /data-fs=/);
   assert.match(page, /id=\\"en\\"/);
   assert.match(page, /id=\\"ep\\"/);
+  assert.doesNotMatch(page, /Win 11|<svg/i);
   assert.doesNotMatch(source, /\bprompt\s*\(/);
 
   const b = await browser(), ui = b.elements;
@@ -468,7 +476,18 @@ async function main() {
   // Typing inside INPUT must NOT trigger shortcuts.
   assert.equal(ux.keydown('d', {target: {tagName: 'INPUT'}}), false);
   assert.equal(ux.log.length, 0);
-  // Shortcut 'd' rates Đúng for A.
+  // Closed Test drawer, unpicked tester (rateBody hidden), or open Wi-Fi modal must block shortcuts.
+  uui.testWrap = {hidden: true};
+  assert.equal(ux.keydown('d'), false);
+  uui.testWrap.hidden = false;
+  uui.rateBody = {hidden: true};
+  assert.equal(ux.keydown('d'), false);
+  uui.rateBody.hidden = false;
+  uui.wifiModal = {hidden: false};
+  assert.equal(ux.keydown('d'), false);
+  uui.wifiModal.hidden = true;
+  assert.equal(ux.log.length, 0);
+  // Shortcut 'd' rates Đúng for A once Test mode is open and tester is chosen.
   assert.equal(ux.keydown('d'), true);
   await new Promise(setImmediate);
   assert.equal(ux.log.length, 1);

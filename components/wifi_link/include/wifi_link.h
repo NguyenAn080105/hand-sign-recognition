@@ -13,6 +13,7 @@
  * the functions below and does not change.
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -73,6 +74,25 @@ esp_err_t   wifi_link_clear_sta(void);
 /* Thread-safe snapshot of current STA status, SSID and IPv4 (never exposes password). */
 void        wifi_link_get_sta(wifi_link_sta_info_t *out);
 const char *wifi_link_sta_state_str(wifi_link_sta_state_t st);
+
+#define WIFI_LINK_SCAN_MAX 12
+
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+    bool auth;       /* true when authmode != WIFI_AUTH_OPEN */
+} wifi_link_ap_t;
+
+typedef struct {
+    bool scanning;
+    size_t count;
+    wifi_link_ap_t aps[WIFI_LINK_SCAN_MAX];
+} wifi_link_scan_result_t;
+
+/* Starts a non-blocking 2.4 GHz scan (cooldown-protected). Returns ESP_ERR_INVALID_STATE while STA is connecting. */
+esp_err_t   wifi_link_scan_start(void);
+/* Thread-safe snapshot of latest cached scan list and whether a scan is currently running. */
+void        wifi_link_scan_get(wifi_link_scan_result_t *out);
 
 #ifdef __cplusplus
 }

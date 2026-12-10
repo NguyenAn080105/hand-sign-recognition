@@ -127,7 +127,7 @@ esp_err_t web_ui_start(const web_ui_config_t *cfg)
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.server_port = cfg->port;
     hc.max_open_sockets = HTTP_PAGE_CLIENTS;
-    hc.max_uri_handlers = 10;
+    hc.max_uri_handlers = 12;
     if (cfg->task_stack > hc.stack_size) hc.stack_size = cfg->task_stack;
     hc.lru_purge_enable = true;   /* free old sockets when the page is reloaded often */
     esp_err_t err = httpd_start(&s_srv, &hc);

@@ -2,6 +2,7 @@
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -20,8 +21,10 @@ static const char *TAG = "wifi_link";
 #define STA_NVS_NS       "wifi_sta"
 #define STA_KEY_SSID     "ssid"
 #define STA_KEY_PASS     "pass"
-#define STA_MAX_RETRIES  3
-#define STA_START_US     (150 * 1000LL)
+#define STA_MAX_RETRIES   3
+#define STA_START_US      (150 * 1000LL)
+#define SCAN_COOLDOWN_US  (3LL * 1000000LL)
+#define SCAN_FETCH_MAX    24
 
 static const int64_t STA_BACKOFF_US[STA_MAX_RETRIES] = {
     3LL * 1000000LL,
@@ -45,15 +48,29 @@ static int s_sta_retries;
 static wifi_link_sta_state_t s_sta_state = WIFI_LINK_STA_OFF;
 static char s_sta_ssid[33];
 static char s_sta_ip[16];
+static bool s_scanning;
+static int64_t s_last_scan_done_us;
+static size_t s_scan_count;
+static wifi_link_ap_t s_scan_aps[WIFI_LINK_SCAN_MAX];
 
 static void sta_timer_cb(void *arg)
 {
     (void)arg;
     bool should_connect = false;
+    bool defer_for_scan = false;
     if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        s_sta_pending_start = false;
-        should_connect = s_sta_configured && (s_sta_state == WIFI_LINK_STA_CONNECTING);
+        if (s_scanning && s_sta_configured && s_sta_state == WIFI_LINK_STA_CONNECTING) {
+            s_sta_pending_start = true;
+            defer_for_scan = true;
+        } else {
+            s_sta_pending_start = false;
+            should_connect = s_sta_configured && (s_sta_state == WIFI_LINK_STA_CONNECTING);
+        }
         xSemaphoreGive(s_mtx);
+    }
+    if (defer_for_scan && s_retry_timer) {
+        (void)esp_timer_start_once(s_retry_timer, 500 * 1000LL);
+        return;
     }
     if (should_connect) {
         esp_err_t err = esp_wifi_connect();
@@ -61,6 +78,77 @@ static void sta_timer_cb(void *arg)
             ESP_LOGW(TAG, "STA connect attempt failed to start: %s", esp_err_to_name(err));
         }
     }
+}
+
+static void handle_scan_done(void)
+{
+    uint16_t ap_num = 0;
+    (void)esp_wifi_scan_get_ap_num(&ap_num);
+    uint16_t fetch = ap_num > SCAN_FETCH_MAX ? SCAN_FETCH_MAX : ap_num;
+    wifi_ap_record_t *recs = fetch ? calloc(fetch, sizeof(*recs)) : NULL;
+    if (fetch > 0 && recs == NULL) {
+        ESP_LOGW(TAG, "scan done: no memory for %u records", (unsigned)fetch);
+        (void)esp_wifi_clear_ap_list();
+        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+            s_scanning = false;
+            xSemaphoreGive(s_mtx);
+        }
+        return;
+    }
+    if (fetch > 0 && esp_wifi_scan_get_ap_records(&fetch, recs) != ESP_OK) {
+        fetch = 0;
+    }
+
+    wifi_link_ap_t tmp[WIFI_LINK_SCAN_MAX];
+    size_t n = 0;
+    for (uint16_t i = 0; i < fetch; i++) {
+        char ssid[33];
+        memcpy(ssid, recs[i].ssid, 32);
+        ssid[32] = '\0';
+        if (ssid[0] == '\0' || strcmp(ssid, s_ssid) == 0) continue;
+
+        const int8_t rssi = recs[i].rssi;
+        const bool auth = recs[i].authmode != WIFI_AUTH_OPEN;
+
+        size_t dup = n;
+        for (size_t j = 0; j < n; j++) {
+            if (strcmp(tmp[j].ssid, ssid) == 0) { dup = j; break; }
+        }
+        if (dup < n) {
+            if (rssi > tmp[dup].rssi) {
+                tmp[dup].rssi = rssi;
+                tmp[dup].auth = auth;
+                while (dup > 0 && tmp[dup].rssi > tmp[dup - 1].rssi) {
+                    wifi_link_ap_t sw = tmp[dup - 1];
+                    tmp[dup - 1] = tmp[dup];
+                    tmp[dup] = sw;
+                    dup--;
+                }
+            }
+            continue;
+        }
+        if (n == WIFI_LINK_SCAN_MAX && rssi <= tmp[n - 1].rssi) continue;
+        size_t pos = (n < WIFI_LINK_SCAN_MAX) ? n++ : (WIFI_LINK_SCAN_MAX - 1);
+        snprintf(tmp[pos].ssid, sizeof tmp[pos].ssid, "%s", ssid);
+        tmp[pos].rssi = rssi;
+        tmp[pos].auth = auth;
+        while (pos > 0 && tmp[pos].rssi > tmp[pos - 1].rssi) {
+            wifi_link_ap_t sw = tmp[pos - 1];
+            tmp[pos - 1] = tmp[pos];
+            tmp[pos] = sw;
+            pos--;
+        }
+    }
+    free(recs);
+
+    if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_scan_count = n;
+        if (n > 0) memcpy(s_scan_aps, tmp, n * sizeof(tmp[0]));
+        s_scanning = false;
+        s_last_scan_done_us = esp_timer_get_time();
+        xSemaphoreGive(s_mtx);
+    }
+    ESP_LOGI(TAG, "2.4 GHz scan done: %u unique networks cached", (unsigned)n);
 }
 
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -129,6 +217,8 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if ((e->ip_info.ip.addr & e->ip_info.netmask.addr) == s_ap_subnet) {
             ESP_LOGW(TAG, "STA subnet overlaps SoftAP (%s/24); use http://%s on the upstream network", s_ip, ip_buf);
         }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        handle_scan_done();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
             s_sta_ip[0] = '\0';
@@ -321,7 +411,10 @@ esp_err_t wifi_link_set_sta(const char *ssid, const char *password)
     ESP_RETURN_ON_ERROR(save_sta_nvs(ssid, pass), TAG, "failed to save STA credentials to NVS");
 
     if (s_retry_timer) (void)esp_timer_stop(s_retry_timer);
+    bool was_scanning = false;
     if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(200)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    was_scanning = s_scanning;
+    s_scanning = false;
     s_sta_configured = true;
     s_sta_pending_start = true;
     s_sta_retries = 0;
@@ -330,6 +423,7 @@ esp_err_t wifi_link_set_sta(const char *ssid, const char *password)
     s_sta_ip[0] = '\0';
     xSemaphoreGive(s_mtx);
 
+    if (was_scanning) (void)esp_wifi_scan_stop();
     (void)esp_wifi_disconnect();
     esp_err_t err = configure_sta_if(ssid, pass);
     if (err != ESP_OK) {
@@ -384,6 +478,55 @@ const char *wifi_link_sta_state_str(wifi_link_sta_state_t st)
         case WIFI_LINK_STA_CONNECTED:  return "ok";
         case WIFI_LINK_STA_FAILED:     return "fail";
         default:                       return "off";
+    }
+}
+
+esp_err_t wifi_link_scan_start(void)
+{
+    ESP_RETURN_ON_FALSE(s_running, ESP_ERR_INVALID_STATE, TAG, "wifi_link not started");
+    if (!s_mtx || xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (s_scanning) {
+        xSemaphoreGive(s_mtx);
+        return ESP_OK;
+    }
+    if (s_sta_state == WIFI_LINK_STA_CONNECTING) {
+        xSemaphoreGive(s_mtx);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_last_scan_done_us > 0 && s_scan_count > 0 &&
+        (esp_timer_get_time() - s_last_scan_done_us) < SCAN_COOLDOWN_US) {
+        xSemaphoreGive(s_mtx);
+        return ESP_OK;
+    }
+    s_scanning = true;
+    xSemaphoreGive(s_mtx);
+
+    wifi_scan_config_t sc = { 0 };
+    sc.show_hidden = false;
+    sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    sc.scan_time.active.min = 40;
+    sc.scan_time.active.max = 110;
+    esp_err_t err = esp_wifi_scan_start(&sc, false);
+    if (err != ESP_OK) {
+        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+            s_scanning = false;
+            xSemaphoreGive(s_mtx);
+        }
+        ESP_LOGW(TAG, "esp_wifi_scan_start failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+void wifi_link_scan_get(wifi_link_scan_result_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!s_mtx) return;
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        out->scanning = s_scanning;
+        out->count = s_scan_count;
+        if (s_scan_count > 0) memcpy(out->aps, s_scan_aps, s_scan_count * sizeof(s_scan_aps[0]));
+        xSemaphoreGive(s_mtx);
     }
 }
 
