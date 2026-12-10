@@ -320,7 +320,7 @@ kind of image it was trained on (`app/inc/app_camera_esp.h`):
 | Pins | ESP32-S3-EYE (XCLK 15, SIOD 4, SIOC 5, D0..D7 = 11 9 8 10 12 18 17 16, VSYNC 6, HREF 7, PCLK 13) |
 | Format | color JPEG, quality 12, XCLK 20 MHz, newest frame only, 2 frame buffers in PSRAM |
 | Size | QVGA 320x240, as the dataset |
-| Orientation | `APP_CAMERA_VFLIP 1`, `APP_CAMERA_HMIRROR 0` at boot, as the dataset was captured ("Lật dọc" on, "Lật ngang (gương)" off in `SignCapture_CE340_Final`) |
+| Orientation | `APP_CAMERA_VFLIP 0`, `APP_CAMERA_HMIRROR 1` at boot: the orientation of the training images, checked on the board ("Lật dọc" off, "Lật ngang" on in the web page) |
 | OV3660 | brightness +1, saturation -2 |
 | Model input | JPEG decoded at full size (320x240) -> gray (0.299 R + 0.587 G + 0.114 B) -> center square -> box average to 96x96, the same as `cv2.imread(GRAYSCALE)` + `square_crop` + `INTER_AREA` in the notebook |
 
