@@ -284,6 +284,15 @@ async function verifyRebootAndWebView() {
 }
 
 async function main() {
+  assert.match(page, /src=\\"\/logo\.png\\"/);
+  assert.match(page, /id=\\"camStrip\\"><div class=\\"strip-left\\" id=\\"inpBlock\\"><div class=\\"inpw\\">/);
+  assert.match(page, /id=\\"zb\\"/);
+  assert.match(page, /id=\\"mdl\\" hidden/);
+  assert.match(page, /id=\\"mx\\"/);
+  assert.match(page, /id=\\"btnCfg\\"/);
+  assert.match(page, /id=\\"tabDisp\\"/);
+  assert.match(page, /id=\\"tabWifi\\"/);
+  assert.match(page, /id=\\"tabCam\\"/);
   assert.match(page, /id=\\"testWrap\\" hidden/);
   assert.match(page, /id=\\"whoPicker\\"/);
   assert.match(page, /id=\\"rateBody\\" hidden/);
@@ -292,14 +301,11 @@ async function main() {
   assert.match(page, /fetch\('\/cmd\?c='\+x,\{method:'POST'\}\)/);
   assert.match(page, /fetch\('\/wifi',\{method:'POST'/);
   assert.match(page, /fetch\('\/wifi_scan'/);
-  assert.match(page, /id=\\"wifiModal\\" hidden/);
-  assert.match(page, /id=\\"fsDown\\"/);
-  assert.match(page, /id=\\"fsUp\\"/);
-  assert.match(page, /id=\\"th\\"/);
+  assert.match(page, /id=\\"cfgModal\\" hidden/);
   assert.match(page, /data-fs=/);
   assert.match(page, /id=\\"en\\"/);
   assert.match(page, /id=\\"ep\\"/);
-  assert.doesNotMatch(page, /Win 11|<svg/i);
+  assert.doesNotMatch(page, /Win 11|Ảnh xám cắt từ khung camera|Bấm ⤢ góc phải ảnh/i);
   assert.doesNotMatch(source, /\bprompt\s*\(/);
 
   const b = await browser(), ui = b.elements;
@@ -486,6 +492,9 @@ async function main() {
   uui.wifiModal = {hidden: false};
   assert.equal(ux.keydown('d'), false);
   uui.wifiModal.hidden = true;
+  uui.mdl = {hidden: false};
+  assert.equal(ux.keydown('d'), false);
+  uui.mdl.hidden = true;
   assert.equal(ux.log.length, 0);
   // Shortcut 'd' rates Đúng for A once Test mode is open and tester is chosen.
   assert.equal(ux.keydown('d'), true);

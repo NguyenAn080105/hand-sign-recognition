@@ -31,6 +31,7 @@ static char *s_tx;      /* copy sent by the handler, so the mutex is not held du
 static esp_err_t index_handler(httpd_req_t *req)
 {
     esp_err_t err = httpd_resp_set_type(req, "text/html; charset=utf-8");
+    if (err == ESP_OK) err = httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (err == ESP_OK) err = httpd_resp_send(req, s_cfg.page, HTTPD_RESP_USE_STRLEN);
     if (err != ESP_OK) ESP_LOGW(TAG, "GET / failed: %s", esp_err_to_name(err));
     return err;
