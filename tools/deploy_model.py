@@ -5,7 +5,8 @@ Pure Python stdlib. Dry-run verification by default; pass --apply to atomically 
 Checks:
   1. result.json schema, input quantization bounds (scale in [0.95, 1.05], zero_point in [-128, -120]),
      and exact 38-class label ordering matching the firmware.
-  2. model_data.h macros (MODEL_IMG, MODEL_NUM_CLASSES, MODEL_INPUT_SCALE, MODEL_INPUT_ZERO_POINT),
+  2. model_data.h macros (MODEL_IMG, MODEL_CHANNELS (1 gray / 3 RGB, default 1), MODEL_NUM_CLASSES, MODEL_INPUT_SCALE,
+     MODEL_INPUT_ZERO_POINT); an RGB model is refused unless this firmware tree reads MODEL_CHANNELS (app_core.cc),
      MODEL_LABELS order, g_model_len, TFL3 FlatBuffer magic, and byte-for-byte parity with model_int8.tflite.
   3. Prints holdout + production fw_gate_pass telemetry (overall and per-signer when present).
 """
@@ -57,6 +58,7 @@ def read_bundle(src_path):
 
 def parse_model_header(hdr_text):
     m_img = re.search(r"#define\s+MODEL_IMG\s+(\d+)", hdr_text)
+    m_ch = re.search(r"#define\s+MODEL_CHANNELS\s+(\d+)", hdr_text)
     m_cls = re.search(r"#define\s+MODEL_NUM_CLASSES\s+(\d+)", hdr_text)
     m_sc = re.search(r"#define\s+MODEL_INPUT_SCALE\s+([0-9eE.+-]+)f?", hdr_text)
     m_zp = re.search(r"#define\s+MODEL_INPUT_ZERO_POINT\s+(-?\d+)", hdr_text)
@@ -75,12 +77,25 @@ def parse_model_header(hdr_text):
 
     return {
         "img": int(m_img.group(1)),
+        "channels": int(m_ch.group(1)) if m_ch else 1,
         "num_classes": int(m_cls.group(1)),
         "scale": float(m_sc.group(1)),
         "zero_point": int(m_zp.group(1)),
         "labels": labels,
         "bytes": model_bytes,
     }
+
+
+def firmware_reads_channels(repo_root):
+    """True if this firmware tree feeds MODEL_CHANNELS-sized input (RGB support in app_core.cc + image_provider.c)."""
+    try:
+        with open(os.path.join(repo_root, "app", "src", "app_core.cc"), encoding="utf-8") as f:
+            core = f.read()
+        with open(os.path.join(repo_root, "app", "src", "image_provider.c"), encoding="utf-8") as f:
+            prov = f.read()
+    except OSError:
+        return False
+    return "MODEL_CHANNELS" in core and "image_provider_get_frame" in core and "image_provider_get_frame" in prov
 
 
 def atomic_write_bytes(dst_path, payload):
@@ -119,6 +134,11 @@ def main():
     errors = []
     if hdr["img"] != 96:
         errors.append(f"MODEL_IMG={hdr['img']} (expected 96)")
+    if hdr["channels"] not in (1, 3):
+        errors.append(f"MODEL_CHANNELS={hdr['channels']} (expected 1 = gray or 3 = RGB)")
+    elif hdr["channels"] == 3 and not firmware_reads_channels(repo_root):
+        errors.append("RGB model (MODEL_CHANNELS 3) but this firmware tree has no MODEL_CHANNELS support in "
+                      "app/src/app_core.cc + image_provider.c: the board would refuse the model at self-test")
     if hdr["num_classes"] != len(EXPECTED_LABELS):
         errors.append(f"MODEL_NUM_CLASSES={hdr['num_classes']} (expected {len(EXPECTED_LABELS)})")
     if hdr["labels"] != EXPECTED_LABELS:
@@ -146,11 +166,14 @@ def main():
             errors.append("result.json input_scale disagrees with model_data.h")
         if int(res.get("input_zero_point", hdr["zero_point"])) != hdr["zero_point"]:
             errors.append("result.json input_zero_point disagrees with model_data.h")
+        if int(res.get("input_channels", hdr["channels"])) != hdr["channels"]:
+            errors.append("result.json input_channels disagrees with MODEL_CHANNELS in model_data.h")
 
     crc32_hex = f"{zlib.crc32(hdr['bytes']) & 0xffffffff:08x}"
     sha12 = hashlib.sha256(hdr["bytes"]).hexdigest()[:12]
     print(f"Bundle     : {args.bundle}")
-    print(f"Header     : {hdr['num_classes']} classes, {hdr['img']}x{hdr['img']}, scale={hdr['scale']:.8f}, zp={hdr['zero_point']}")
+    print(f"Header     : {hdr['num_classes']} classes, {hdr['img']}x{hdr['img']}x{hdr['channels']} "
+          f"({'RGB' if hdr['channels'] == 3 else 'gray'}), scale={hdr['scale']:.8f}, zp={hdr['zero_point']}")
     print(f"Model blob : {len(hdr['bytes'])} bytes ({len(hdr['bytes'])/1024:.1f} KB) | CRC32={crc32_hex} | SHA256={sha12}")
     if "model_int8.tflite" in files and not errors:
         print("Parity     : EXACT byte-for-byte match with model_int8.tflite")

@@ -362,6 +362,7 @@ typedef struct {
 
 // Reusable reducer state (safe: only app_task calls image_provider_get_gray).
 static gray_reduce_ctx_t s_gray_reduce;
+static uint16_t *s_rgb_strip = NULL;  // RGB accumulators (PSRAM, 9 KB), allocated on the first color frame
 
 static UINT fused_jpeg_in_cb(JDEC *jd, BYTE *buff, UINT nbyte) {
   fused_jpeg_ctx_t *ctx = (fused_jpeg_ctx_t *)jd->device;
@@ -383,9 +384,10 @@ static UINT fused_jpeg_out_cb(JDEC *jd, void *bitmap, JRECT *rect) {
                                  (int)rect->right, (int)rect->bottom) ? 1u : 0u;
 }
 
-// Attempts fused full-scale ROM TJpgDec -> center-crop -> box-average reduction.
-// Returns: ESP_OK on success, ESP_ERR_NOT_SUPPORTED to fall back to legacy path, ESP_FAIL on corrupt JPEG.
-static esp_err_t decode_gray_fused(const uint8_t *jpg, size_t len, int out_w, int out_h, uint8_t *out,
+// Attempts fused full-scale ROM TJpgDec -> center-crop -> box-average reduction (gray, plus RGB when rgb != NULL).
+// Returns: ESP_OK on success, ESP_ERR_NOT_SUPPORTED to fall back to legacy path, ESP_FAIL on corrupt JPEG,
+// ESP_ERR_NO_MEM if the RGB accumulators cannot be allocated.
+static esp_err_t decode_gray_fused(const uint8_t *jpg, size_t len, int out_w, int out_h, uint8_t *out, uint8_t *rgb,
                                    int *dec_w, int *dec_h) {
   JDEC jdec;
   fused_jpeg_ctx_t ctx = {.data = jpg, .size = len, .pos = 0, .reduce = &s_gray_reduce};
@@ -396,6 +398,16 @@ static esp_err_t decode_gray_fused(const uint8_t *jpg, size_t len, int out_w, in
   const int h = (int)jdec.height;
   if (pick_scale(w, h) != JPEG_IMAGE_SCALE_0) return ESP_ERR_NOT_SUPPORTED;
   if (!gray_reduce_init(&s_gray_reduce, w, h, out_w, out_h, out)) return ESP_ERR_NOT_SUPPORTED;
+  if (rgb != NULL) {
+    if (s_rgb_strip == NULL) {
+      s_rgb_strip = psram_alloc(GRAY_REDUCE_RGB_STRIP_ELEMS * sizeof(uint16_t));
+      if (s_rgb_strip == NULL) {
+        ESP_LOGE(TAG, "no memory for the RGB reducer (%u bytes)", (unsigned)(GRAY_REDUCE_RGB_STRIP_ELEMS * sizeof(uint16_t)));
+        return ESP_ERR_NO_MEM;
+      }
+    }
+    if (!gray_reduce_enable_rgb(&s_gray_reduce, rgb, s_rgb_strip)) return ESP_ERR_NOT_SUPPORTED;
+  }
 
   const JRESULT dec = jd_decomp(&jdec, fused_jpeg_out_cb, 0);
   if (dec != JDR_OK || !gray_reduce_finish(&s_gray_reduce)) return ESP_FAIL;
@@ -407,6 +419,10 @@ static esp_err_t decode_gray_fused(const uint8_t *jpg, size_t len, int out_w, in
 #endif
 
 esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
+  return image_provider_get_frame(out_w, out_h, out, NULL);
+}
+
+esp_err_t image_provider_get_frame(int out_w, int out_h, uint8_t *out, uint8_t *out_rgb) {
   s_gray_jpeg = NULL;
   s_gray_jpeg_len = 0;
   static uint8_t *jpg = NULL;  // only the application task calls this
@@ -444,13 +460,13 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
 #if USE_FUSED_ROM_JPEG
   if (scale == JPEG_IMAGE_SCALE_0) {
     int fused_w = 0, fused_h = 0;
-    const esp_err_t ferr = decode_gray_fused(jpg, len, out_w, out_h, out, &fused_w, &fused_h);
+    const esp_err_t ferr = decode_gray_fused(jpg, len, out_w, out_h, out, out_rgb, &fused_w, &fused_h);
     if (ferr == ESP_OK) {
       if (!first_logged) {
         first_logged = true;
         const int S = (fused_w < fused_h) ? fused_w : fused_h;
-        ESP_LOGI(TAG, "first frame (fused): JPEG %u bytes, decoded %dx%d (1/1), crop %d -> %dx%d gray in %d ms",
-                 (unsigned)len, fused_w, fused_h, S, out_w, out_h,
+        ESP_LOGI(TAG, "first frame (fused): JPEG %u bytes, decoded %dx%d (1/1), crop %d -> %dx%d %s in %d ms",
+                 (unsigned)len, fused_w, fused_h, S, out_w, out_h, out_rgb ? "gray+RGB" : "gray",
                  (int)((esp_timer_get_time() - t0) / 1000));
       }
       s_gray_jpeg = jpg;
@@ -461,6 +477,7 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
       ESP_LOGW(TAG, "corrupt JPEG frame (%u bytes), skipped", (unsigned)len);
       return ESP_FAIL;
     }
+    if (ferr == ESP_ERR_NO_MEM) return ferr;
     /* ferr == ESP_ERR_NOT_SUPPORTED -> fall through to legacy general decode path */
   }
 #endif
@@ -504,19 +521,31 @@ esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out) {
     for (int j = 0; j < out_w; j++) {
       int xs = x0 + j * S / out_w, xe = x0 + (j + 1) * S / out_w;
       if (xe <= xs) xe = xs + 1;
-      uint32_t sum = 0;
+      uint32_t sum = 0, sr = 0, sg = 0, sb = 0;
       for (int y = ys; y < ye; y++) {
         const uint8_t *p = rgb + ((size_t)y * W + xs) * 3;
-        for (int x = xs; x < xe; x++, p += 3) sum += (77u * p[0] + 150u * p[1] + 29u * p[2]) >> 8;
+        for (int x = xs; x < xe; x++, p += 3) {
+          sum += (77u * p[0] + 150u * p[1] + 29u * p[2]) >> 8;
+          sr += p[0];
+          sg += p[1];
+          sb += p[2];
+        }
       }
-      out[i * out_w + j] = (uint8_t)(sum / (uint32_t)((ye - ys) * (xe - xs)));
+      const uint32_t area = (uint32_t)((ye - ys) * (xe - xs));
+      out[i * out_w + j] = (uint8_t)(sum / area);
+      if (out_rgb != NULL) {  // same bins, each channel averaged separately (= gray_reduce RGB output)
+        uint8_t *q = out_rgb + ((size_t)i * out_w + j) * 3;
+        q[0] = (uint8_t)(sr / area);
+        q[1] = (uint8_t)(sg / area);
+        q[2] = (uint8_t)(sb / area);
+      }
     }
   }
 
   if (!first_logged) {
     first_logged = true;
-    ESP_LOGI(TAG, "first frame: JPEG %u bytes, decoded %dx%d (1/%d), crop %d -> %dx%d gray in %d ms",
-             (unsigned)len, W, H, 1 << cfg.out_scale, S, out_w, out_h,
+    ESP_LOGI(TAG, "first frame: JPEG %u bytes, decoded %dx%d (1/%d), crop %d -> %dx%d %s in %d ms",
+             (unsigned)len, W, H, 1 << cfg.out_scale, S, out_w, out_h, out_rgb ? "gray+RGB" : "gray",
              (int)((esp_timer_get_time() - t0) / 1000));
   }
   s_gray_jpeg = jpg;

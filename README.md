@@ -1,8 +1,8 @@
 # Hand Sign Recognition (ESP32-S3)
 
 Real-time hand sign recognition on an ESP32-S3 using TensorFlow Lite Micro.
-A MobileNetV1 0.25 model (int8, 96x96 grayscale input, 38 classes) classifies each camera
-frame. Recognized signs are assembled into text, with beeps and spoken characters as feedback
+A MobileNetV1 model (int8, 96x96 input, grayscale or RGB as `MODEL_CHANNELS` in
+`app/inc/model_data.h` says, 38 classes) classifies each camera frame. Recognized signs are assembled into text, with beeps and spoken characters as feedback
 and a web page that shows the result.
 
 ## Features
@@ -304,7 +304,7 @@ RX pin, that TX and RX are not swapped, and that both boards share GND.
 The page shows:
 - **Live color video** (QVGA 320x240, MJPEG from `http://192.168.4.1:81/stream`) with a yellow box:
   the square the model sees. Next to it, *Model thấy* shows that square at the model resolution
-  (96x96, gray). The camera frame rate is shown under the video. *Tắt camera* stops the stream.
+  (96x96, gray, also for color models). The camera frame rate is shown under the video. *Tắt camera* stops the stream.
   The sensor JPEGs are sent as they are (no encoding on the board); up to 2 viewers at a time.
 - **Lật dọc / Lật ngang** (experiment): turn the sensor's vertical flip (`vflip`) and horizontal
   mirror (`hmirror`) on or off immediately for both the video stream and model input. Either button
@@ -337,7 +337,7 @@ kind of image it was trained on (`app/inc/app_camera_esp.h`):
 | Size | QVGA 320x240, as the dataset |
 | Orientation | `APP_CAMERA_VFLIP 0`, `APP_CAMERA_HMIRROR 1` at boot: the orientation of the training images, checked on the board ("Lật dọc" off, "Lật ngang" on in the web page) |
 | OV3660 | brightness +1, saturation -2 |
-| Model input | JPEG decoded at full size (320x240, fused ROM TJpgDec streaming tiles via `gray_reduce.c` when available) -> integer BT.601 luma (`(77*R + 150*G + 29*B) >> 8`) -> center square (240x240) -> integer bin box-average (`sum / area`) to 96x96, matched bit-for-bit by `decode_ov3660_gray96()` / `esp32_gray_reduce_96()` in `Esp32_WebChup/CE340_SignLang_Colab.ipynb` |
+| Model input | JPEG decoded at full size (320x240, fused ROM TJpgDec streaming tiles via `gray_reduce.c` when available) -> integer BT.601 luma (`(77*R + 150*G + 29*B) >> 8`) -> center square (240x240) -> integer bin box-average (`sum / area`) to 96x96, matched bit-for-bit by `decode_ov3660_gray96()` / `esp32_gray_reduce_96()` in `Esp32_WebChup/CE340_SignLang_Colab.ipynb`. Color models (`#define MODEL_CHANNELS 3` in `model_data.h`, notebook v8): the same pass also averages R, G and B separately over the same bins (`image_provider_get_frame()`, truncating `sum / area`) into a 96x96x3 input. Headers without `MODEL_CHANNELS` are grayscale |
 
 **Mount the camera as it was mounted for the dataset**: the web video must show the scene upright,
 like the training samples. If it is upside down, turn the camera module, not the firmware.
@@ -416,7 +416,9 @@ archived after on-board regression testing showed weaker upward-camera recogniti
 remains the active model until a retrained candidate outperforms it on both holdout and live kit
 testing. Use `python tools/deploy_model.py <ketqua_*.zip|model_data.h> --apply` to verify and
 install a new model, or `.\dev.ps1` for unified testing, Wi-Fi setup, reporting and flashing; the
-class count, labels and input quantization are read from `app/inc/model_data.h`.
+class count, labels, input channels and input quantization are read from `app/inc/model_data.h`.
+`deploy_model.py` refuses an RGB model (`MODEL_CHANNELS 3`) on a firmware tree without
+`image_provider_get_frame()`.
 
 ## License
 

@@ -47,6 +47,8 @@ bool gray_reduce_init(gray_reduce_ctx_t *ctx, int src_w, int src_h, int out_w, i
   memset(ctx->row_flushed_mask, 0, sizeof(ctx->row_flushed_mask));
   for (int k = 0; k < GRAY_REDUCE_STRIP_ROWS; k++) ctx->slot_row[k] = -1;
 
+  ctx->out_rgb = NULL;
+  ctx->strip_rgb = NULL;
   ctx->covered_crop_px = 0;
   ctx->rows_flushed = 0;
   ctx->expected_x = 0;
@@ -54,6 +56,13 @@ bool gray_reduce_init(gray_reduce_ctx_t *ctx, int src_w, int src_h, int out_w, i
   ctx->mcu_w = 0;
   ctx->mcu_h = 0;
   ctx->error = false;
+  return true;
+}
+
+bool gray_reduce_enable_rgb(gray_reduce_ctx_t *ctx, uint8_t *out_rgb, uint16_t *strip) {
+  if (!ctx || !out_rgb || !strip || ctx->error || ctx->mcu_w != 0) return false;  /* only before the first tile */
+  ctx->out_rgb = out_rgb;
+  ctx->strip_rgb = strip;
   return true;
 }
 
@@ -100,6 +109,16 @@ static void flush_row(gray_reduce_ctx_t *ctx, int slot, int out_row) {
   } else {
     for (int j = 0; j < ow; j++) {
       dst[j] = div_bin_sum(sums[j], bh * (uint32_t)bw[j]);
+    }
+  }
+  if (ctx->out_rgb) {
+    uint8_t *drgb = ctx->out_rgb + (size_t)out_row * (size_t)ow * 3u;
+    const uint16_t *srgb = ctx->strip_rgb + (size_t)slot * GRAY_REDUCE_MAX_OUT_W * 3u;
+    for (int j = 0; j < ow; j++) {
+      const uint32_t area = bh * (uint32_t)bw[j];
+      drgb[3 * j + 0] = div_bin_sum(srgb[3 * j + 0], area);
+      drgb[3 * j + 1] = div_bin_sum(srgb[3 * j + 1], area);
+      drgb[3 * j + 2] = div_bin_sum(srgb[3 * j + 2], area);
     }
   }
   ctx->slot_row[slot] = -1;
@@ -177,6 +196,9 @@ bool gray_reduce_tile_rgb888(gray_reduce_ctx_t *ctx, const uint8_t *rgb,
         return false;
       }
       memset(ctx->strip_sum[slot], 0, (size_t)ctx->out_w * sizeof(uint16_t));
+      if (ctx->strip_rgb) {
+        memset(ctx->strip_rgb + (size_t)slot * GRAY_REDUCE_MAX_OUT_W * 3u, 0, (size_t)ctx->out_w * 3u * sizeof(uint16_t));
+      }
       ctx->row_px_done[slot] = 0;
       ctx->slot_row[slot] = (int16_t)out_row;
     }
@@ -185,12 +207,26 @@ bool gray_reduce_tile_rgb888(gray_reduce_ctx_t *ctx, const uint8_t *rgb,
     const uint8_t *p = rgb + ((size_t)(y - top) * (size_t)tile_w + (size_t)(x_start - left)) * 3u;
     int j = j_start;
     int next_xe = (int)ctx->bin_xe[j];
-    for (int x = x_start; x <= x_end; x++, p += 3) {
-      if (x >= next_xe) {
-        j++;
-        next_xe = (int)ctx->bin_xe[j];
+    if (ctx->strip_rgb) {
+      uint16_t *srgb = ctx->strip_rgb + (size_t)slot * GRAY_REDUCE_MAX_OUT_W * 3u;
+      for (int x = x_start; x <= x_end; x++, p += 3) {
+        if (x >= next_xe) {
+          j++;
+          next_xe = (int)ctx->bin_xe[j];
+        }
+        sums[j] = (uint16_t)(sums[j] + ((77u * p[0] + 150u * p[1] + 29u * p[2]) >> 8));
+        srgb[3 * j + 0] = (uint16_t)(srgb[3 * j + 0] + p[0]);
+        srgb[3 * j + 1] = (uint16_t)(srgb[3 * j + 1] + p[1]);
+        srgb[3 * j + 2] = (uint16_t)(srgb[3 * j + 2] + p[2]);
       }
-      sums[j] = (uint16_t)(sums[j] + ((77u * p[0] + 150u * p[1] + 29u * p[2]) >> 8));
+    } else {
+      for (int x = x_start; x <= x_end; x++, p += 3) {
+        if (x >= next_xe) {
+          j++;
+          next_xe = (int)ctx->bin_xe[j];
+        }
+        sums[j] = (uint16_t)(sums[j] + ((77u * p[0] + 150u * p[1] + 29u * p[2]) >> 8));
+      }
     }
 
     ctx->row_px_done[slot] = (uint16_t)(ctx->row_px_done[slot] + (uint16_t)span_x);

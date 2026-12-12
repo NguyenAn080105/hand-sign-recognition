@@ -80,7 +80,8 @@ static void sta_timer_cb(void *arg)
     }
 }
 
-static void handle_scan_done(void)
+/* noinline: keeps the scan buffers out of on_wifi_event's frame, which every Wi-Fi/IP event pays for */
+static void __attribute__((noinline)) handle_scan_done(void)
 {
     uint16_t ap_num = 0;
     (void)esp_wifi_scan_get_ap_num(&ap_num);

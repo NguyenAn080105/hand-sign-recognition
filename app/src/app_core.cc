@@ -1,7 +1,8 @@
 /* Application core: runs the hand sign model on camera frames and turns the predictions
  * into text.
  *
- * The model is MobileNetV1 0.25 (model_data.h, 96x96 grayscale). Four input modes (digits,
+ * The model is a MobileNetV1 from model_data.h on the 96x96 center crop of the camera frame, grayscale or,
+ * when model_data.h sets MODEL_CHANNELS 3, RGB (same crop and bins, see image_provider_get_frame). Four input modes (digits,
  * Vietnamese Telex, Vietnamese letters, English letters) are chosen on the web page or cycled with
  * the BOOT button. Letters and digits never mix: the mode removes the other kind from the model
  * output, merging 1-to-1 pairs (D/1, W/6, O/0, F/9) by mode, merging V and U into 2 in number
@@ -41,6 +42,10 @@
 #include "image_provider.h"
 #include "model_data.h"
 #include "sign_filter.h"
+#ifndef MODEL_CHANNELS
+#define MODEL_CHANNELS 1  // headers from older notebooks (v7 and before) are grayscale
+#endif
+static_assert(MODEL_CHANNELS == 1 || MODEL_CHANNELS == 3, "MODEL_CHANNELS must be 1 (gray) or 3 (RGB)");
 static_assert(MODEL_NUM_CLASSES <= SF_MAX_CLASSES, "model exceeds sign_filter capacity");
 static_assert((int)TEXT_MODE_NUM == SF_MODE_NUM &&
               (int)TEXT_MODE_VI_TELEX == SF_MODE_VI_TELEX &&
@@ -102,8 +107,10 @@ tflite::MicroInterpreter *s_interp = nullptr;
 TfLiteTensor *s_input = nullptr;
 TfLiteTensor *s_output = nullptr;
 uint8_t *s_arena = nullptr;
-uint8_t *s_gray = nullptr;  // grayscale frame, MODEL_IMG x MODEL_IMG
+uint8_t *s_gray = nullptr;  // grayscale frame, MODEL_IMG x MODEL_IMG (web preview, rating log, gray models)
+uint8_t *s_rgb = nullptr;   // RGB frame, MODEL_IMG x MODEL_IMG x 3 (color models only)
 int8_t s_qlut[256];         // pixel -> int8 quantization lookup table
+constexpr size_t MODEL_INPUT_BYTES = (size_t)MODEL_IMG * MODEL_IMG * MODEL_CHANNELS;
 #if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED && (APP_NN_PREFERRED_SCRATCH_BYTES > 0)
 void *s_nn_scratch = nullptr;
 size_t s_nn_scratch_bytes = 0;
@@ -367,7 +374,12 @@ void on_accept(int c) {
 }
 
 void quantize_input(const uint8_t *img) {
-  for (int i = 0; i < MODEL_IMG * MODEL_IMG; i++) s_input->data.int8[i] = s_qlut[img[i]];
+  for (size_t i = 0; i < MODEL_INPUT_BYTES; i++) s_input->data.int8[i] = s_qlut[img[i]];
+}
+
+// Takes the next camera frame: gray always (preview, rating log), RGB too for color models
+esp_err_t capture_frame() {
+  return image_provider_get_frame(MODEL_IMG, MODEL_IMG, s_gray, MODEL_CHANNELS == 3 ? s_rgb : nullptr);
 }
 
 // Dequantize the int8 outputs to probabilities (0..1)
@@ -493,10 +505,10 @@ esp_err_t init_model() {
   s_output = s_interp->output(0);
   ESP_RETURN_ON_FALSE(s_input != nullptr && s_output != nullptr, ESP_FAIL, TAG,
                       "model has no input or output tensor");
-  ESP_RETURN_ON_FALSE(s_input->type == kTfLiteInt8 && s_input->bytes == (size_t)(MODEL_IMG * MODEL_IMG),
+  ESP_RETURN_ON_FALSE(s_input->type == kTfLiteInt8 && s_input->bytes == MODEL_INPUT_BYTES,
                       ESP_ERR_INVALID_SIZE, TAG,
-                      "unexpected input tensor: type=%d bytes=%u, expected int8 %dx%dx1",
-                      (int)s_input->type, (unsigned)s_input->bytes, MODEL_IMG, MODEL_IMG);
+                      "unexpected input tensor: type=%d bytes=%u, expected int8 %dx%dx%d (MODEL_CHANNELS in model_data.h)",
+                      (int)s_input->type, (unsigned)s_input->bytes, MODEL_IMG, MODEL_IMG, MODEL_CHANNELS);
   ESP_RETURN_ON_FALSE(s_output->type == kTfLiteInt8 && s_output->bytes >= (size_t)MODEL_NUM_CLASSES,
                       ESP_ERR_INVALID_SIZE, TAG,
                       "unexpected output tensor: type=%d bytes=%u, expected int8 x %d",
@@ -507,8 +519,9 @@ esp_err_t init_model() {
     s_qlut[p] = (int8_t)(q < -128 ? -128 : (q > 127 ? 127 : q));
   }
 
-  ESP_LOGI(TAG, "model ready: classes=%d, input=%dx%d gray, size=%u bytes (~%u KB)",
-           MODEL_NUM_CLASSES, MODEL_IMG, MODEL_IMG, (unsigned)g_model_len, (unsigned)((g_model_len + 512) / 1024));
+  ESP_LOGI(TAG, "model ready: classes=%d, input=%dx%d %s, size=%u bytes (~%u KB)",
+           MODEL_NUM_CLASSES, MODEL_IMG, MODEL_IMG, MODEL_CHANNELS == 3 ? "RGB" : "gray", (unsigned)g_model_len,
+           (unsigned)((g_model_len + 512) / 1024));
   ESP_LOGI(TAG, "tensor arena used=%u bytes (~%u KB)",
            (unsigned)s_interp->arena_used_bytes(), (unsigned)((s_interp->arena_used_bytes() + 512) / 1024));
   ESP_LOGI(TAG, "heap free: internal=%u bytes, psram=%u bytes",
@@ -523,7 +536,7 @@ esp_err_t check_model() {
     selftest_report("model", ST_FAIL, "%s: recognition disabled", esp_err_to_name(err));
     return err;
   }
-  memset(s_input->data.int8, MODEL_INPUT_ZERO_POINT, MODEL_IMG * MODEL_IMG);
+  memset(s_input->data.int8, MODEL_INPUT_ZERO_POINT, MODEL_INPUT_BYTES);
   const int64_t t0 = esp_timer_get_time();
   if (s_interp->Invoke() != kTfLiteOk) {
     selftest_report("model", ST_FAIL, "test inference failed: recognition disabled");
@@ -547,7 +560,7 @@ esp_err_t check_camera(bool reinit) {
     return err;
   }
   for (int i = 0; i < CAMERA_CHECK_FRAMES; i++) {
-    err = image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray);
+    err = capture_frame();
     if (err == ESP_OK) {
       selftest_report("camera", ST_PASS, "frame captured (%d attempt%s)", i + 1, i ? "s" : "");
       return ESP_OK;
@@ -639,12 +652,16 @@ esp_err_t app_init(void) {
   // 3. Model and camera: both are needed to recognize signs
   const esp_err_t model_err = check_model();
   s_gray = (uint8_t *)heap_caps_malloc(MODEL_IMG * MODEL_IMG, MALLOC_CAP_8BIT);
-  const esp_err_t cam_err = s_gray ? check_camera(false) : ESP_ERR_NO_MEM;
-  if (s_gray == nullptr) selftest_report("camera", ST_FAIL, "no memory for the frame buffer");
+  if (MODEL_CHANNELS == 3) {  // 27 KB, read once per frame: PSRAM preferred
+    s_rgb = (uint8_t *)heap_caps_malloc_prefer(MODEL_INPUT_BYTES, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+  }
+  const bool frame_mem = s_gray != nullptr && (MODEL_CHANNELS == 1 || s_rgb != nullptr);
+  const esp_err_t cam_err = frame_mem ? check_camera(false) : ESP_ERR_NO_MEM;
+  if (!frame_mem) selftest_report("camera", ST_FAIL, "no memory for the frame buffer");
 
   selftest_print();
 
-  if (model_err != ESP_OK || s_gray == nullptr) {
+  if (model_err != ESP_OK || !frame_mem) {
     s_state = SYS_FAULT;
     ESP_LOGE(TAG, "===== SYSTEM FAULT ===== recognition disabled, see the self-test above");
     publish(0, s_input_gen);
@@ -701,7 +718,7 @@ void app_loop(void) {
   const uint64_t gen = s_input_gen;
 
   const int64_t t0 = esp_timer_get_time();
-  if (image_provider_get_gray(MODEL_IMG, MODEL_IMG, s_gray) != ESP_OK) {
+  if (capture_frame() != ESP_OK) {
     publish(0, s_input_gen);
     vTaskDelay(RETRY_DELAY_TICKS);  // the provider logs the failure and supervises the camera
     s_last_idle_yield_us = esp_timer_get_time();
@@ -713,7 +730,7 @@ void app_loop(void) {
     return;  // discard frames captured before the orientation change took effect
   }
   image_provider_publish_gray(s_gray, MODEL_IMG, MODEL_IMG);
-  quantize_input(s_gray);
+  quantize_input(MODEL_CHANNELS == 3 ? s_rgb : s_gray);
   const int64_t t1 = esp_timer_get_time();
   if (s_interp->Invoke() != kTfLiteOk) {
     publish(0, s_input_gen);

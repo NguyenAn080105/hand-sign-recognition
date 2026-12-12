@@ -4,7 +4,8 @@
  * the newest one. Two consumers read it independently, so neither slows the other down:
  *   - the model: image_provider_get_gray() decodes the JPEG to grayscale, center-crops a square
  *     and box-averages it to the model input size (the training notebook did cv2 grayscale,
- *     square_crop and INTER_AREA on the same kind of JPEG)
+ *     square_crop and INTER_AREA on the same kind of JPEG); image_provider_get_frame() also gives
+ *     the RGB version of the same crop for color models
  *   - the web video: image_provider_get_jpeg() hands out the JPEG as it is (MJPEG stream)
  */
 #pragma once
@@ -27,6 +28,11 @@ void image_provider_deinit(void);
 // Waits for a frame newer than the last one returned here (up to 1 s) and writes an
 // out_w x out_h grayscale image (values 0..255) to out.
 esp_err_t image_provider_get_gray(int out_w, int out_h, uint8_t *out);
+
+// Same as image_provider_get_gray(), and when rgb is not NULL also writes the RGB version of the same
+// frame (out_w x out_h x 3, R G B interleaved, each channel box-averaged over the same bins as the gray
+// image) for color models (MODEL_CHANNELS 3). One JPEG decode produces both images.
+esp_err_t image_provider_get_frame(int out_w, int out_h, uint8_t *gray, uint8_t *rgb);
 
 // The camera JPEG that the last successful image_provider_get_gray() was decoded from. Only for the task
 // that calls image_provider_get_gray(), valid until its next call. Returns false if there is none.
