@@ -283,7 +283,168 @@ async function verifyRebootAndWebView() {
   assert(b.warnsOnExit());
 }
 
+function extractPageHtml() {
+  const m = page.match(/static\s+const\s+char\s+PAGE\[\]\s*=\s*([\s\S]*?);\s*\r?\n\s*static\s+esp_err_t/);
+  assert(m, 'PAGE[] literal must exist in app_io.c');
+  const map = {n: '\n', r: '\r', t: '\t', '"': '"', "'": "'", '\\': '\\', '0': '\0'};
+  let html = '';
+  for (const lit of m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+    html += lit[1].replace(/\\([nrt"'\\0])/g, (_, ch) => map[ch]);
+  }
+  return html;
+}
+
+async function verifyPageAutoFixAndTts() {
+  const html = extractPageHtml();
+  const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), x => x[1]);
+  assert(scripts.length >= 2, 'main inline script must exist in PAGE[]');
+  const mainJs = scripts[scripts.length - 1];
+  const idSet = new Set(Array.from(html.matchAll(/\bid="([^"]+)"/g), x => x[1]));
+  for (const ref of mainJs.matchAll(/\$\('([^']+)'\)/g)) {
+    assert(idSet.has(ref[1]), `missing DOM element #${ref[1]} in PAGE[]`);
+  }
+
+  const mkEl = (id = '') => {
+    const classes = new Set();
+    return {
+      id, textContent: '', value: '', hidden: id === 'testWrap' || id === 'rateBody' || id === 'mdl' || id === 'cfgModal' || id === 'fixBar' || id === 'lg',
+      disabled: false, style: {}, dataset: {}, children: [],
+      className: '',
+      classList: {
+        toggle(k, v) { if (v === undefined ? !classes.has(k) : v) classes.add(k); else classes.delete(k); },
+        add(k) { classes.add(k); },
+        remove(k) { classes.delete(k); },
+        contains(k) { return classes.has(k); },
+      },
+      setAttribute(k, v) { this['attr_' + k] = v; },
+      append(...nodes) {
+        for (const n of nodes) {
+          this.children.push(n);
+          this.textContent += typeof n === 'string' ? n : (n.textContent || '');
+        }
+      },
+      appendChild(n) { this.append(n); return n; },
+      addEventListener() {},
+      focus() {}, select() {}, blur() {},
+      getContext() { return {drawImage() {}}; },
+      querySelector() { return null; },
+    };
+  };
+  const els = Object.fromEntries([...idSet].map(id => [id, mkEl(id)]));
+  const spoken = [];
+  let cancelCount = 0;
+  let stateQueue = [
+    {st: 'ready', text: 'XIN ', word: 'CHAOB', mode: 'Tiếng Việt (Telex)', mi: 1, lang: 'vi', last: 'B', pct: 62, n: 8, fps: 14.2, vf: 0, vf0: 0, hm: 1, hm0: 1, cam: 1, sq: 1, gen: 1, boot: 'c340de01', wi: 'off', ws: '', wip: ''},
+    {st: 'ready', text: 'XIN CHAOB ', word: '', mode: 'Tiếng Việt (Telex)', mi: 1, lang: 'vi', last: 'XAC_NHAN', pct: 80, n: 9, fps: 14.2, vf: 0, vf0: 0, hm: 1, hm0: 1, cam: 1, sq: 2, gen: 1, boot: 'c340de01', wi: 'off', ws: '', wip: ''},
+  ];
+  let pollFn = null;
+  const ctx = {
+    document: {
+      documentElement: {dataset: {theme: 'dark', fs: 'md'}, lang: 'vi'},
+      title: '',
+      activeElement: null,
+      getElementById: id => els[id] || null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener() {},
+      createElement: tag => mkEl(tag),
+      createTextNode: txt => ({textContent: String(txt)}),
+    },
+    location: {protocol: 'http:', hostname: '192.168.4.1', search: ''},
+    URLSearchParams,
+    localStorage: {getItem: () => null, setItem() {}},
+    performance: {now: () => 1000},
+    SpeechSynthesisUtterance: class {
+      constructor(text) { this.text = text; this.lang = ''; this.rate = 1; }
+    },
+    speechSynthesis: {
+      getVoices: () => [{lang: 'vi-VN', name: 'VN'}, {lang: 'en-US', name: 'EN'}],
+      cancel() { cancelCount++; },
+      speak(u) { spoken.push({text: u.text, lang: u.lang, domTextAtSpeak: els.t.textContent}); },
+    },
+    fetch: async url => {
+      if (url === '/state') {
+        const cur = stateQueue.length > 1 ? stateQueue.shift() : stateQueue[0];
+        return {ok: true, async json() { return cur; }};
+      }
+      return {ok: true, async json() { return {ok: true, aps: [], scanning: false}; }};
+    },
+    setTimeout(fn, ms) { if (ms === 300) pollFn = fn; return 1; },
+    clearTimeout() {},
+    setInterval() { return 1; },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(mainJs, ctx);
+  await new Promise(setImmediate);
+
+  const {fixWord} = ctx._hsr;
+  assert.equal(fixWord('XIM', 1, '', []), 'XIN');
+  assert.equal(fixWord('CHAOB', 1, 'XIN', []), 'CHÀO');
+  assert.equal(fixWord('CAMV', 1, '', []), 'CẢM');
+  assert.equal(fixWord('FẠN', 1, '', []), 'BẠN');
+  assert.equal(fixWord('ĐẸQ', 1, '', []), 'ĐẸP');
+  assert.equal(fixWord('TỐS', 1, '', []), 'TỐT');
+  assert.equal(fixWord('DXI', 1, '', []), 'ĐI');
+  assert.equal(fixWord('CHÀM', 1, 'XIN', []), 'CHÀO');
+  assert.equal(fixWord('ƠM', 1, 'CẢM', []), 'ƠN');
+  assert.equal(fixWord('HANX', 3, '', []), 'HAND');
+  assert.equal(fixWord('HELIO', 3, '', []), 'HELLO');
+  assert.equal(fixWord('CHAOB', 2, '', []), 'CHAO');
+  assert.equal(fixWord('CHÀOB', 1, '', []), 'CHÀO');
+  assert.equal(fixWord('XINB', 1, '', []), 'XIN');
+  assert.equal(fixWord('HELLOB', 3, '', []), 'HELLO');
+  for (const keep of ['NHÂN', 'AN', 'NGUYÊN', 'TRANG', 'TRƯỜNG']) assert.equal(fixWord(keep, 1, '', []), keep);
+  for (const keepEn of ['HELLO', 'SIGN']) assert.equal(fixWord(keepEn, 3, '', []), keepEn);
+  assert.equal(fixWord('2026', 0, '', []), '2026');
+
+  // Initial load seeds "XIN " without speaking.
+  assert.equal(els.t.textContent, 'XIN ');
+  assert.equal(spoken.length, 0);
+  assert.equal(els.fixBar.hidden, true);
+
+  // Confirming "CHAOB" even while #testWrap is open (before picking a tester) STILL fixes to "CHÀO" BEFORE speak.
+  els.testWrap.hidden = false;
+  els.rateBody.hidden = true;
+  assert(pollFn, 'polling timer must be scheduled');
+  pollFn();
+  await new Promise(setImmediate);
+  assert.equal(els.t.textContent, 'XIN CHÀO ');
+  assert.equal(els.fixBar.hidden, false);
+  assert.match(els.fixMsg.textContent, /CHAOB → CHÀO/);
+  assert.equal(spoken.length, 1);
+  assert.equal(spoken[0].text, 'CHÀO');
+  assert.equal(spoken[0].lang, 'vi-VN');
+  assert.equal(spoken[0].domTextAtSpeak, 'XIN CHÀO ');
+  assert(cancelCount >= 1);
+
+  // Undo restores "XIN CHAOB " and hides #fixBar.
+  els.btnUndoFix.onclick();
+  assert.equal(els.t.textContent, 'XIN CHAOB ');
+  assert.equal(els.fixBar.hidden, true);
+  assert.equal(spoken.length, 2);
+  assert.equal(spoken[1].text, 'CHAOB');
+
+  // Page reload / boot seed with already-committed "XIN CHAOB " renders "XIN CHÀO " silently (no speech on F5).
+  stateQueue = [{st: 'ready', text: 'XIN CHAOB ', word: '', mode: 'Tiếng Việt (Telex)', mi: 1, lang: 'vi', last: 'A', pct: 80, n: 9, fps: 14.2, vf: 0, vf0: 0, hm: 1, hm0: 1, cam: 1, sq: 3, gen: 1, boot: 'deadbeef', wi: 'off', ws: '', wip: ''}];
+  pollFn();
+  await new Promise(setImmediate);
+  assert.equal(els.t.textContent, 'XIN CHÀO ');
+  assert.equal(els.fixBar.hidden, false);
+  assert.equal(spoken.length, 2);
+}
+
 async function main() {
+  assert.match(page, /src=\\"\/logo\.png\\"/);
+  assert.match(page, /id=\\"camStrip\\"><div class=\\"strip-left\\" id=\\"inpBlock\\"><div class=\\"inpw\\">/);
+  assert.match(page, /id=\\"zb\\"/);
+  assert.match(page, /id=\\"mdl\\" hidden/);
+  assert.match(page, /id=\\"mx\\"/);
+  assert.match(page, /id=\\"btnCfg\\"/);
+  assert.match(page, /id=\\"tabDisp\\"/);
+  assert.match(page, /id=\\"tabWifi\\"/);
+  assert.match(page, /id=\\"tabCam\\"/);
   assert.match(page, /id=\\"testWrap\\" hidden/);
   assert.match(page, /id=\\"whoPicker\\"/);
   assert.match(page, /id=\\"rateBody\\" hidden/);
@@ -292,15 +453,21 @@ async function main() {
   assert.match(page, /fetch\('\/cmd\?c='\+x,\{method:'POST'\}\)/);
   assert.match(page, /fetch\('\/wifi',\{method:'POST'/);
   assert.match(page, /fetch\('\/wifi_scan'/);
-  assert.match(page, /id=\\"wifiModal\\" hidden/);
-  assert.match(page, /id=\\"fsDown\\"/);
-  assert.match(page, /id=\\"fsUp\\"/);
-  assert.match(page, /id=\\"th\\"/);
+  assert.match(page, /id=\\"cfgModal\\" hidden/);
   assert.match(page, /data-fs=/);
   assert.match(page, /id=\\"en\\"/);
   assert.match(page, /id=\\"ep\\"/);
-  assert.doesNotMatch(page, /Win 11|<svg/i);
+  assert.match(page, /id=\\"fxOn\\"/);
+  assert.match(page, /id=\\"fxOff\\"/);
+  assert.match(page, /id=\\"spOn\\"/);
+  assert.match(page, /id=\\"spOff\\"/);
+  assert.match(page, /id=\\"btnSay\\"/);
+  assert.match(page, /id=\\"fixBar\\" hidden/);
+  assert.match(page, /id=\\"btnUndoFix\\"/);
+  assert.doesNotMatch(page, /Win 11|Ảnh xám cắt từ khung camera|Bấm ⤢ góc phải ảnh/i);
   assert.doesNotMatch(source, /\bprompt\s*\(/);
+
+  await verifyPageAutoFixAndTts();
 
   const b = await browser(), ui = b.elements;
   const sq = 2 ** 32, gen = 4;
@@ -486,6 +653,9 @@ async function main() {
   uui.wifiModal = {hidden: false};
   assert.equal(ux.keydown('d'), false);
   uui.wifiModal.hidden = true;
+  uui.mdl = {hidden: false};
+  assert.equal(ux.keydown('d'), false);
+  uui.mdl.hidden = true;
   assert.equal(ux.log.length, 0);
   // Shortcut 'd' rates Đúng for A once Test mode is open and tester is chosen.
   assert.equal(ux.keydown('d'), true);

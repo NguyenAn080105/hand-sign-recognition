@@ -22,4 +22,5 @@ idf_component_register(
 
     PRIV_REQUIRES ${app_priv_reqs}
     INCLUDE_DIRS "inc"
-    EMBED_TXTFILES "web/eval.js")
+    EMBED_TXTFILES "web/eval.js"
+    EMBED_FILES "web/logo_ce.png")
