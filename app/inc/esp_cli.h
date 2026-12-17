@@ -14,12 +14,15 @@
 
 #pragma once
 
+#include "esp_err.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-int esp_cli_start();
-int esp_cli_register_inference_command();
+// Starts the serial console with the diagnostic commands (mem-dump, task-dump, cpu-dump).
+// Safe to call more than once.
+esp_err_t esp_cli_start(void);
 
 #ifdef __cplusplus
 }

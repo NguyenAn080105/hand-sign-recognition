@@ -1,4 +1,14 @@
 dependencies:
+  chmorgan/esp-libhelix-mp3:
+    component_hash: cbb76089dc2c5749f7b470e2e70aedc44c9da519e04eb9a67d4c7ec275229e53
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.1.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.3
   espressif/esp-nn:
     component_hash: 55d167047662a4dc5cc67981581d5e5a98bdca5be80253921dbc526130ff5317
     dependencies:
@@ -44,7 +54,7 @@ dependencies:
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.3.2
   idf:
@@ -52,8 +62,10 @@ dependencies:
       type: idf
     version: 5.3.5
 direct_dependencies:
+- chmorgan/esp-libhelix-mp3
 - espressif/esp-tflite-micro
 - espressif/esp32-camera
-manifest_hash: 558b5c7fcf3329ac91912439852e7e48eaf7bec9f3af8f282c1d7fdc57ce729a
+- espressif/esp_jpeg
+manifest_hash: 8708a90376c39fbb5f0650029e47c1a9b1f08d2c28836ad8f46f527db461ab6e
 target: esp32s3
 version: 2.0.0

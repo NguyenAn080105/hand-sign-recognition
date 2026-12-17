@@ -13,18 +13,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#ifndef TENSORFLOW_LITE_MICRO_EXAMPLES_PERSON_DETECTION_ESP_APP_CAMERA_ESP_H_
-#define TENSORFLOW_LITE_MICRO_EXAMPLES_PERSON_DETECTION_ESP_APP_CAMERA_ESP_H_
+#ifndef APP_CAMERA_ESP_H_
+#define APP_CAMERA_ESP_H_
+
+#include <stdbool.h>
 
 /* esp32-camera is not part of the build on targets/configs without camera */
 #if __has_include("esp_camera.h")
 #include "sensor.h"
 #include "esp_camera.h"
 #endif
+#include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
 
-#include "esp_main.h"
 
 /**
  * PIXFORMAT_RGB565,    // 2BPP/RGB565
@@ -33,7 +35,11 @@ limitations under the License.
  * PIXFORMAT_JPEG,      // JPEG/COMPRESSED
  * PIXFORMAT_RGB888,    // 3BPP/RGB888
  */
-#define CAMERA_PIXEL_FORMAT PIXFORMAT_GRAYSCALE  // nhom: luon dung anh xam
+// Same capture settings as the dataset tool (CameraWebServer): color JPEG from the sensor.
+// The web page streams these JPEGs as they are; image_provider decodes them to grayscale for
+// the model, like cv2.imread(..., IMREAD_GRAYSCALE) did on the training images.
+#define CAMERA_PIXEL_FORMAT PIXFORMAT_JPEG
+#define CAMERA_JPEG_QUALITY 12   // 0..63, lower = better quality; the dataset used 12
 /*
  * FRAMESIZE_96X96,    // 96x96
  * FRAMESIZE_QQVGA,    // 160x120
@@ -48,7 +54,10 @@ limitations under the License.
  * FRAMESIZE_SXGA,     // 1280x1024
  * FRAMESIZE_UXGA,     // 1600x1200
  */
-#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // nhom: 320x240, cat giua roi thu ve 96x96 nhu notebook
+// QVGA, exactly like the dataset capture tool (CAPTURE_FRAME_SIZE): the model gets the
+// same sensor scaling and JPEG compression it was trained on. image_provider decodes it at full
+// size (it would use 1/2, 1/4 or 1/8 for a larger 4:3 size, keeping >= 320x240).
+#define CAMERA_FRAME_SIZE FRAMESIZE_QVGA  // 320x240
 
 #if CONFIG_CAMERA_MODULE_WROVER_KIT
 #define CAMERA_MODULE_NAME "Wrover Kit"
@@ -235,16 +244,37 @@ limitations under the License.
 #define CAMERA_PIN_PCLK CONFIG_CAMERA_PIN_PCLK
 #endif
 
-#define XCLK_FREQ_HZ 15000000
+#define XCLK_FREQ_HZ 20000000  // as in the dataset tool (lower clocks give fewer frames per second)
+
+// Orientation at boot: the one the training images have, checked on the board with the web page
+// (vertical flip off, horizontal mirror on). It used to be vflip 1 / hmirror 0, copied from the
+// SignCapture_CE340_Final settings, but on this board that gives the image rotated by 180 degrees
+// compared with the dataset. The model only works in the orientation it was trained with. The web
+// page has "Lật dọc" and "Lật ngang" buttons for experiments (not saved; every boot starts again
+// from APP_CAMERA_VFLIP / APP_CAMERA_HMIRROR).
+#define APP_CAMERA_VFLIP   0
+#define APP_CAMERA_HMIRROR 1
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-int app_camera_init();
+// Initializes the camera driver and sensor. Logs the failure reason and returns an error on failure.
+esp_err_t app_camera_init(void);
+
+// Releases the camera driver (used before a re-initialization).
+esp_err_t app_camera_deinit(void);
+
+// Experiment only: turns the sensor's vertical flip or horizontal mirror on/off at run time.
+// Applies to video and model input alike, kept across camera re-init (not across reboot).
+// ESP_ERR_INVALID_STATE when the camera is not running.
+esp_err_t app_camera_set_vflip(bool on);
+bool app_camera_get_vflip(void);
+esp_err_t app_camera_set_hmirror(bool on);
+bool app_camera_get_hmirror(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif  // TENSORFLOW_LITE_MICRO_EXAMPLES_PERSON_DETECTION_ESP_APP_CAMERA_ESP_H_
+#endif  // APP_CAMERA_ESP_H_
