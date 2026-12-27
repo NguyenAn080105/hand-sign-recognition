@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +27,7 @@ extern "C" {
 #define APP_I2S_BCLK    42              // MAX98357A BCLK
 #define APP_I2S_WS      2               // MAX98357A LRC
 #define APP_I2S_DOUT    41              // MAX98357A DIN
-#define APP_VOLUME_PCT  50              // clip volume in percent (the clips are normalized loud)
+#define APP_VOLUME_PCT  CONFIG_APP_VOLUME_PCT  // clip volume in percent: menuconfig, "Application Configuration"
 #define APP_BUTTON_GPIO 0               // BOOT button (active low)
 #define APP_SD_CLK      39              // on-board microSD slot, 1-bit mode
 #define APP_SD_CMD      38
@@ -62,6 +63,8 @@ typedef enum {
   IO_CMD_VFLIP_OFF,
   IO_CMD_HMIRROR_ON,
   IO_CMD_HMIRROR_OFF,
+  IO_CMD_ROTATE_LEFT,   // turn the picture by another 90 degrees counterclockwise
+  IO_CMD_ROTATE_RIGHT,  // ... clockwise
 } io_cmd_t;
 
 typedef enum {

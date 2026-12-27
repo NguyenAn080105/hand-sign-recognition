@@ -138,7 +138,7 @@
       log.push({
         time: stamp(at), tester, ok, expected, recognized, accepted, latched: now.latched,
         shown: {label: s.last || NONE, pct: s.pct, seq: targetSeq}, mode: MODES[s.mi],
-        vflip: s.vf, hmirror: s.hm, boot: s.boot, gen: targetGen, first_seq: win[0].seq, frames: win, imgs, meta,
+        vflip: s.vf, hmirror: s.hm, rotate: s.rot || 0, boot: s.boot, gen: targetGen, first_seq: win[0].seq, frames: win, imgs, meta,
       });
       clearDownload();
       saved = false;

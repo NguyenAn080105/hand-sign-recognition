@@ -32,6 +32,7 @@ static const char *TAG = "camera";
 // Current orientation: APP_CAMERA_VFLIP/HMIRROR at boot, changeable from the web page
 static volatile bool s_vflip = APP_CAMERA_VFLIP;
 static volatile bool s_hmirror = APP_CAMERA_HMIRROR;
+static volatile int s_rotation = 0;  // clockwise degrees, applied in software by the consumers
 
 #if ESP_CAMERA_SUPPORTED
 // Serializes init, deinit, and runtime orientation writes (deinit is only called from
@@ -212,3 +213,13 @@ esp_err_t app_camera_set_hmirror(bool on) {
 }
 
 bool app_camera_get_hmirror(void) { return s_hmirror; }
+
+esp_err_t app_camera_set_rotation(int deg) {
+  if (deg != 0 && deg != 90 && deg != 180 && deg != 270) return ESP_ERR_INVALID_ARG;
+  s_rotation = deg;
+  ESP_LOGW(TAG, "rotation set to %d degrees clockwise from the web page%s", deg,
+           deg == 0 ? "" : ": the model input now differs from the default orientation");
+  return ESP_OK;
+}
+
+int app_camera_get_rotation(void) { return s_rotation; }

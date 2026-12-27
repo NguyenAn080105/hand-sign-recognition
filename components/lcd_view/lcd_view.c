@@ -122,9 +122,12 @@ static void paint_box(uint16_t *buf, int buf_w, int y0s, int rows, int x0, int y
     }
 }
 
-/* Sends the decoded iw x ih image centered on the screen, with the model box and the fps text. */
-static esp_err_t present(const uint16_t *img, int iw, int ih, const char *fps_text)
+/* Sends the decoded img_w x img_h image, turned clockwise by rot degrees, centered on the screen,
+ * with the model box and the fps text. */
+static esp_err_t present(const uint16_t *img, int img_w, int img_h, int rot, const char *fps_text)
 {
+    const bool quarter = (rot == 90 || rot == 270);
+    const int iw = quarter ? img_h : img_w, ih = quarter ? img_w : img_h;  /* size after the turn */
     const int W = st7735_width(s_lcd), H = st7735_height(s_lcd);
     const int cw = iw < W ? iw : W, ch = ih < H ? ih : H;       /* shown part */
     const int sx = (iw - cw) / 2, sy = (ih - ch) / 2;           /* crop in the image */
@@ -136,8 +139,26 @@ static esp_err_t present(const uint16_t *img, int iw, int ih, const char *fps_te
     for (int y = 0; y < ch; y += STRIP_ROWS, i ^= 1) {
         const int rows = (ch - y < STRIP_ROWS) ? ch - y : STRIP_ROWS;
         ESP_RETURN_ON_ERROR(st7735_wait(s_lcd, s_ticket[i], 500), TAG, "strip timeout");
-        for (int r = 0; r < rows; r++)
-            memcpy(s_strip[i] + (size_t)r * cw, img + (size_t)(sy + y + r) * iw + sx, (size_t)cw * 2);
+        for (int r = 0; r < rows; r++) {
+            uint16_t *dst = s_strip[i] + (size_t)r * cw;
+            const int ry = sy + y + r;  /* row of the turned image; its pixel (ry, sx) comes from *p */
+            const uint16_t *p;
+            ptrdiff_t step;             /* source step for one pixel to the right */
+            if (rot == 90) {
+                p = img + (ptrdiff_t)(img_h - 1 - sx) * img_w + ry;
+                step = -(ptrdiff_t)img_w;
+            } else if (rot == 180) {
+                p = img + (ptrdiff_t)(img_h - 1 - ry) * img_w + (img_w - 1 - sx);
+                step = -1;
+            } else if (rot == 270) {
+                p = img + (ptrdiff_t)sx * img_w + (img_w - 1 - ry);
+                step = img_w;
+            } else {
+                memcpy(dst, img + (size_t)ry * img_w + sx, (size_t)cw * 2);
+                continue;
+            }
+            for (int x = 0; x < cw; x++) dst[x] = p[x * step];
+        }
         if (s_cfg.show_roi) paint_box(s_strip[i], cw, y, rows, bx0, by0, bx0 + S - 1, by0 + S - 1);
         if (fps_text) paint_text(s_strip[i], cw, y, rows, 2, 2, fps_text);
         ESP_RETURN_ON_ERROR(st7735_draw(s_lcd, dx, dy + y, cw, rows, s_strip[i], &s_ticket[i]), TAG,
@@ -219,7 +240,7 @@ static void view_task(void *arg)
     size_t img_cap = 0;
     uint8_t *work = heap_caps_malloc(JPEG_WORK_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     char fps_text[12] = "-- fps";
-    int last_iw = 0, last_ih = 0;
+    int last_iw = 0, last_ih = 0, last_rot = 0;
     bool no_cam_shown = false;
     uint32_t win_frames = 0, decode_errors = 0;
     uint32_t st_frames = 0;
@@ -255,16 +276,18 @@ static void view_task(void *arg)
             continue;
         }
 
-        if (no_cam_shown || info.width != last_iw || info.height != last_ih) {
+        const int rot = s_cfg.get_rotation ? s_cfg.get_rotation() : 0;
+        if (no_cam_shown || info.width != last_iw || info.height != last_ih || rot != last_rot) {
             (void)draw_screen(NULL);  /* clear the message or the old bars */
             if (no_cam_shown) win_t0 = esp_timer_get_time();  /* fps from now, not across the gap */
             no_cam_shown = false;
             last_iw = info.width;
             last_ih = info.height;
-            ESP_LOGI(TAG, "showing %ux%u camera frames", info.width, info.height);
+            last_rot = rot;
+            ESP_LOGI(TAG, "showing %ux%u camera frames, rotation %d", info.width, info.height, rot);
         }
         const int64_t t_send = esp_timer_get_time();
-        err = present(img, info.width, info.height, s_cfg.show_fps ? fps_text : NULL);
+        err = present(img, info.width, info.height, rot, s_cfg.show_fps ? fps_text : NULL);
         if (err == ESP_OK) err = st7735_wait_all(s_lcd, 200);  /* measured to the last pixel */
         if (err != ESP_OK) ESP_LOGW(TAG, "frame not sent: %s", esp_err_to_name(err));
 

@@ -13,6 +13,7 @@ idf_component_register(
         "src/sign_filter.c"
         "src/gray_reduce.c"
         "src/image_provider.c"
+        "src/img_rotate.c"
         "src/app_text.c"
         "src/app_io.c"
         "src/eval_log.c"

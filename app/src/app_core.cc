@@ -33,6 +33,7 @@
 #include "freertos/task.h"
 
 #include "app_camera_esp.h"
+#include "img_rotate.h"
 #include "app_io.h"
 #include "app_selftest.h"
 #include "app_text.h"
@@ -299,6 +300,12 @@ void do_camera_command(io_cmd_t c) {
       s_skip_frames = 2;
       app_core_notify_input_changed();
     }
+  } else if (c == IO_CMD_ROTATE_LEFT || c == IO_CMD_ROTATE_RIGHT) {
+    // Applied by capture_frame() from the next frame on: nothing to skip
+    const int step = (c == IO_CMD_ROTATE_RIGHT) ? 90 : 270;
+    if (app_camera_set_rotation((app_camera_get_rotation() + step) % 360) == ESP_OK) {
+      app_core_notify_input_changed();
+    }
   }
 }
 
@@ -337,6 +344,8 @@ void do_command(io_cmd_t c) {
     case IO_CMD_VFLIP_OFF:
     case IO_CMD_HMIRROR_ON:
     case IO_CMD_HMIRROR_OFF:
+    case IO_CMD_ROTATE_LEFT:
+    case IO_CMD_ROTATE_RIGHT:
       do_camera_command(c);
       break;
 
@@ -377,9 +386,15 @@ void quantize_input(const uint8_t *img) {
   for (size_t i = 0; i < MODEL_INPUT_BYTES; i++) s_input->data.int8[i] = s_qlut[img[i]];
 }
 
-// Takes the next camera frame: gray always (preview, rating log), RGB too for color models
+// Takes the next camera frame: gray always (preview, rating log), RGB too for color models.
+// The rotation of the web page is applied here: the center square turns onto itself.
 esp_err_t capture_frame() {
-  return image_provider_get_frame(MODEL_IMG, MODEL_IMG, s_gray, MODEL_CHANNELS == 3 ? s_rgb : nullptr);
+  const esp_err_t err = image_provider_get_frame(MODEL_IMG, MODEL_IMG, s_gray, MODEL_CHANNELS == 3 ? s_rgb : nullptr);
+  if (err != ESP_OK) return err;
+  const int deg = app_camera_get_rotation();
+  img_rotate_square(s_gray, MODEL_IMG, 1, deg);
+  if (MODEL_CHANNELS == 3) img_rotate_square(s_rgb, MODEL_IMG, 3, deg);
+  return ESP_OK;
 }
 
 // Dequantize the int8 outputs to probabilities (0..1)
