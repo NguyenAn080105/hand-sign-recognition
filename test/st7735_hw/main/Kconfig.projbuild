@@ -3,16 +3,16 @@ menu "ST7735 Hardware Test"
 menu "Pins (module label -> GPIO)"
 config HWT_LCD_SCK
     int "SCK"
-    default 21
+    default 14
 config HWT_LCD_SDA
     int "SDA (MOSI)"
-    default 47
+    default 21
 config HWT_LCD_CS
     int "CS"
-    default 14
+    default 47
 config HWT_LCD_A0
     int "A0 (D/C)"
-    default 1
+    default 48
 config HWT_LCD_RST
     int "RESET (-1: tied to 3.3V)"
     default -1

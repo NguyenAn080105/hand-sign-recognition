@@ -41,8 +41,8 @@ typedef struct {
 
 #define LCD_VIEW_DEFAULT_CONFIG(src) {                                         \
     .panel = {                                                                 \
-        .host = SPI2_HOST, .pin_sck = 21, .pin_mosi = 47, .pin_cs = 14,        \
-        .pin_dc = 1, .pin_rst = -1, .pin_bl = -1, .pclk_hz = 26667 * 1000,     \
+        .host = SPI2_HOST, .pin_sck = 14, .pin_mosi = 21, .pin_cs = 47,        \
+        .pin_dc = 48, .pin_rst = -1, .pin_bl = -1, .pclk_hz = 26667 * 1000,    \
         .rotation = 1, .gap_x = 0, .gap_y = 0, .bgr = false, .invert = false,  \
     },                                                                         \
     .max_fps = 0, .show_fps = true, .show_roi = true,                          \

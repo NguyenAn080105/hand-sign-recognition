@@ -82,10 +82,10 @@ no extra CMake setting. To call it from the application, add `dfplayer` to `PRIV
 
   | ST7735S | ESP32-S3 (default) | Note |
   |---|---|---|
-  | SCK | GPIO21 | SPI2 clock (`APP_LCD_SCK`) |
-  | SDA (MOSI) | GPIO47 | SPI2 MOSI (`APP_LCD_SDA`) |
-  | CS | GPIO14 | chip select (`APP_LCD_CS`) |
-  | A0 (D/C) | GPIO1 | data/command (`APP_LCD_A0`) |
+  | SCK | GPIO14 | SPI2 clock (`APP_LCD_SCK`) |
+  | SDA (MOSI) | GPIO21 | SPI2 MOSI (`APP_LCD_SDA`) |
+  | CS | GPIO47 | chip select (`APP_LCD_CS`) |
+  | A0 (D/C) | GPIO48 | data/command (`APP_LCD_A0`) |
   | RESET / LED | 3.3 V | `-1` in config (tied to 3.3 V) |
 
 - DFPlayer Mini (optional alternative player; **shares default GPIO21/47/14 with ST7735S** — reassign pins or set `APP_LCD_ENABLE 0` if using DFPlayer):

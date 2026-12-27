@@ -37,10 +37,10 @@ extern "C" {
 #define APP_LCD_SHOW_FPS  1             // 1: display frame rate in the top-left corner, 0: picture only
 #define APP_LCD_SHOW_ROI  1             // 1: yellow box of the model input (as on the web page), 0: none
 #define APP_LCD_MAX_FPS   0             // display refresh cap, 0 = every camera frame (decoding uses core 0)
-#define APP_LCD_SCK       21            // module SCK
-#define APP_LCD_SDA       47            // module SDA (MOSI)
-#define APP_LCD_CS        14            // module CS
-#define APP_LCD_A0        1             // module A0 (D/C)
+#define APP_LCD_SCK       14            // module SCK
+#define APP_LCD_SDA       21            // module SDA (MOSI)
+#define APP_LCD_CS        47            // module CS
+#define APP_LCD_A0        48            // module A0 (D/C)
 #define APP_LCD_RST       -1            // module RESET, -1 = tied to 3.3V
 #define APP_LCD_LED       -1            // module LED, -1 = tied to 3.3V
 #define APP_LCD_PCLK_HZ   (26667 * 1000)  // SPI clock
