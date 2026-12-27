@@ -326,7 +326,8 @@ def export_supp_zip(
     skipped_dup = 0
     per_label: Counter[str] = Counter()
 
-    roles_want = {"best", "wrong"} if include_wrong_role else {"best"}
+    # "sample": the single frame of an auto-mode sample (app/web/eval.js), as usable as a manual "best"
+    roles_want = {"best", "wrong", "sample"} if include_wrong_role else {"best", "sample"}
     tmp_path = out_zip.with_suffix(".zip.tmp")
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zout:

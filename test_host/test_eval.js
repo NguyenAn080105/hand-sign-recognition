@@ -25,9 +25,10 @@ function frame(sq, gen, overrides = {}) {
   };
 }
 
-async function browser(blockStorage = true, ignoreSyntheticDownload = false) {
-  const elements = Object.fromEntries(['ew', 'ex', 'em', 'nd', 'ns', 'ed', 'es', 'eu', 'ez', 'edl', 'en', 'ep'].map(
-    id => [id, {value: '', options: [], add(o) { this.options.push(o); }}]));
+async function browser(blockStorage = true, ignoreSyntheticDownload = false, fastTimers = false) {
+  const elements = Object.fromEntries(['ew', 'ex', 'em', 'nd', 'ns', 'ed', 'es', 'eu', 'ez', 'edl', 'en', 'ep',
+                                       'eGo', 'eN', 'eDly', 'emM', 'emA', 'eCd', 'eDlyBox'].map(
+    id => [id, {value: '', options: [], dataset: {}, add(o) { this.options.push(o); }}]));
   elements.ex.options.push({value: ''});
   elements.ew.value = 'nguyen';
   const storage = new Map(blockStorage ? [] : [['handsign.eval.tester', 'Linh']]);
@@ -52,7 +53,7 @@ async function browser(blockStorage = true, ignoreSyntheticDownload = false) {
     Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     prompt: () => { assert.fail('export opened a modal'); },
     setInterval(fn) { view.tick = async () => { fn(); await new Promise(setImmediate); }; },
-    setTimeout() {}, clearTimeout() {}, addEventListener(type, fn) { listeners.set(type, fn); },
+    setTimeout(fn) { if (fastTimers) setImmediate(fn); }, clearTimeout() {}, addEventListener(type, fn) { listeners.set(type, fn); },
     get localStorage() {
       if (blockStorage) throw new Error('storage is blocked');
       return {getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)};
@@ -80,6 +81,10 @@ async function browser(blockStorage = true, ignoreSyntheticDownload = false) {
       const boot = q.get('boot');
       assert.match(boot, /^[0-9a-f]{8}$/);
       if (boot !== view.metadata.boot) return reply([], 409);
+      if (url.pathname === '/eval' && q.get('n') === '1' && !q.has('upto')) {   // auto mode: newest frame
+        if (view.autoFeed) view.autoFeed();
+        return json({boot, frames: view.ring.slice(-1)});
+      }
       if (url.pathname === '/eval') {
         const n = Number(q.get('n')), upto = Number(q.get('upto'));
         assert.equal(n, 24);
@@ -435,6 +440,83 @@ async function verifyPageAutoFixAndTts() {
   assert.equal(spoken.length, 2);
 }
 
+// Auto mode: 5 s countdown, then one newest frame per sample, scored by its top-1 after the mode filter.
+async function verifyAutoMode() {
+  const b = await browser(true, false, true), ui = b.elements;
+  b.ring = [frame(10, 1)];
+  b.state({boot: metadata.boot, sq: 10, gen: 1, mi: 1, st: 'ready', last: 'A', pct: 56, vf: 1, hm: 0});
+  await b.tick();
+  assert.equal(ui.eN.value, 28);
+  ui.emA.onclick();
+  assert.equal(ui.ed.hidden, true);
+  assert.equal(ui.eGo.hidden, false);
+  assert.equal(ui.eDlyBox.hidden, false);
+  assert.equal(ui.eGo.disabled, false);
+  assert.equal(b.keydown('d'), false);
+  ui.eN.value = '3';
+  ui.eDly.value = '50';   // below the minimum: clamped
+  ui.eGo.onclick();       // no sign chosen yet
+  assert.match(ui.em.textContent, /hãy chọn ký hiệu/);
+  assert.equal(ui.eDly.value, 200);
+  ui.ex.value = 'A';
+  let next = 11;
+  b.autoFeed = () => {
+    b.ring.push(frame(next, 1, next === 12 ? {c1: 1, p1: 40, raw: '206600'} : {}));
+    next++;
+  };
+  await ui.eGo.onclick();
+  assert.deepEqual(Array.from(b.log, e => [e.method, e.run, e.sample, e.ok, e.recognized, e.raw_top1, e.first_seq]),
+                   [['auto', 1, 1, true, 'A', 'A', 11], ['auto', 1, 2, false, 'B', 'B', 12], ['auto', 1, 3, true, 'A', 'A', 13]]);
+  assert.deepEqual([ui.nd.textContent, ui.ns.textContent], [2, 1]);
+  assert.match(ui.em.textContent, /Lượt 1 · A: xong, đúng 2\/3/);
+  assert.equal(ui.ex.value, 'B');   // A has its 3 samples, so the next sign is picked
+  assert.equal(ui.eGo.textContent, 'Bắt đầu');
+
+  // Undo drops the whole run; Stop before the first sample keeps nothing.
+  ui.eu.onclick();
+  assert.equal(b.log.length, 0);
+  ui.ex.value = 'A';
+  const stopped = ui.eGo.onclick();
+  assert.equal(ui.eGo.textContent, 'Dừng');
+  ui.eGo.onclick();
+  await stopped;
+  assert.equal(b.log.length, 0);
+  assert.match(ui.em.textContent, /đã dừng sau 0\/3 mẫu/);
+
+  // A frame from another mode ends the run without counting it.
+  ui.ex.value = 'A';
+  b.autoFeed = () => { b.ring.push(frame(next, 1, {mi: 0})); next++; };
+  await ui.eGo.onclick();
+  assert.equal(b.log.length, 0);
+  assert.match(ui.em.textContent, /chế độ gõ đã đổi/);
+
+  b.autoFeed = () => {
+    b.ring.push(frame(next, 1, next % 3 === 0 ? {c1: 1, p1: 40, raw: '206600'} : {}));
+    next++;
+  };
+  ui.ex.value = 'A';
+  await ui.eGo.onclick();
+  assert.equal(b.log.length, 3);
+  ui.ez.onclick();
+  const files = unzipStored(Buffer.from(await b.downloads[0].blob.arrayBuffer()));
+  assert.equal(files.size, 6 + 3 * 2);
+  const samplesCsv = files.get('auto_samples.csv').toString('utf8');
+  assert(samplesCsv.startsWith('\ufeffid,run,sample,'));
+  assert.equal(samplesCsv.trim().split('\r\n').length, 4);
+  const wrong = b.log.filter(e => !e.ok).length;
+  assert.match(files.get('auto_confusion.csv').toString('utf8'), new RegExp('\\r\\nA,' + (3 - wrong) + ',' + wrong + ','));
+  const events = files.get('events.jsonl').toString().trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.map(e => [e.method, e.verdict]), Array.from(b.log, e => ['auto', e.ok ? 'dung' : 'sai']));
+  for (const e of events) {
+    assert(files.has(e.images[0].model_png) && e.images[0].model_png.startsWith('images/auto/A/'));
+    verifyPng(files.get(e.images[0].model_png));
+  }
+  assert.match(files.get('summary_report.txt').toString(), /CHẤM TỰ ĐỘNG[\s\S]*TỔNG: 3 mẫu/);
+  assert(!files.get('summary_report.txt').toString().includes('CHẤM THỦ CÔNG'));
+  assert.match(files.get('report.html').toString(), /Ma trận nhầm lẫn/);
+  assert.equal(JSON.parse(files.get('session.json')).test.auto, 3);
+}
+
 async function main() {
   assert.match(page, /src=\\"\/logo\.png\\"/);
   assert.match(page, /id=\\"camStrip\\"><div class=\\"strip-left\\" id=\\"inpBlock\\"><div class=\\"inpw\\">/);
@@ -627,6 +709,7 @@ async function main() {
   assert.equal(multi.requests.filter(u => u.startsWith('/eval_img')).length, reqBeforeF08);
 
   await verifyRebootAndWebView();
+  await verifyAutoMode();
 
   // Verify Tiếp (#en), progress (#ep), keyboard shortcuts (D/S/N/Z), and XSS-safe report.html inside ZIP.
   const ux = await browser(), uui = ux.elements;
@@ -661,7 +744,7 @@ async function main() {
   assert.equal(ux.keydown('d'), true);
   await new Promise(setImmediate);
   assert.equal(ux.log.length, 1);
-  assert.equal(uui.ep.textContent, '1/3');
+  assert.equal(uui.ep.textContent, 'A 1/28 · 0/3');
   // Shortcut 'n' skips tested A and picks B.
   assert.equal(ux.keydown('n'), true);
   assert.equal(uui.ex.value, 'B');

@@ -33,6 +33,10 @@ and a web page that shows the result.
   serves a high-contrast Light/Dark UI with direct font-size scaling (`A-`/`A+`), input mode and
   text controls, a dedicated **Kết nối Wi-Fi** modal (`POST /wifi`, `GET /wifi_scan`), and a
   hidden-by-default **Test** drawer (`?test=1`) requiring tester selection before rating/ZIP export.
+  The drawer scores either **manually** (Đúng / Sai per sign, through the full filter) or **automatically**
+  (pick a sign, samples per sign and interval; after a 5 s countdown the page takes the newest frame every
+  interval and scores its top-1 after the mode filter). The ZIP adds `auto_samples.csv`, `auto_confusion.csv`
+  and `images/auto/<sign>/` for the auto runs.
 - **Startup self-test** with sound cues: a beep at power-on, every module is checked, then
   "sẵn sàng" when the system is ready (see [Startup](#startup)).
 
