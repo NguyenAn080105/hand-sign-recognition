@@ -33,6 +33,10 @@ and a web page that shows the result.
   serves a high-contrast Light/Dark UI with direct font-size scaling (`A-`/`A+`), input mode and
   text controls, a dedicated **Kết nối Wi-Fi** modal (`POST /wifi`, `GET /wifi_scan`), and a
   hidden-by-default **Test** drawer (`?test=1`) requiring tester selection before rating/ZIP export.
+  The drawer scores either **manually** (Đúng / Sai per sign, through the full filter) or **automatically**
+  (pick a sign, samples per sign and interval; after a 5 s countdown the page takes the newest frame every
+  interval and scores its top-1 after the mode filter). The ZIP adds `auto_samples.csv`, `auto_confusion.csv`
+  and `images/auto/<sign>/` for the auto runs.
 - **Startup self-test** with sound cues: a beep at power-on, every module is checked, then
   "sẵn sàng" when the system is ready (see [Startup](#startup)).
 
@@ -82,10 +86,10 @@ no extra CMake setting. To call it from the application, add `dfplayer` to `PRIV
 
   | ST7735S | ESP32-S3 (default) | Note |
   |---|---|---|
-  | SCK | GPIO21 | SPI2 clock (`APP_LCD_SCK`) |
-  | SDA (MOSI) | GPIO47 | SPI2 MOSI (`APP_LCD_SDA`) |
-  | CS | GPIO14 | chip select (`APP_LCD_CS`) |
-  | A0 (D/C) | GPIO1 | data/command (`APP_LCD_A0`) |
+  | SCK | GPIO14 | SPI2 clock (`APP_LCD_SCK`) |
+  | SDA (MOSI) | GPIO21 | SPI2 MOSI (`APP_LCD_SDA`) |
+  | CS | GPIO47 | chip select (`APP_LCD_CS`) |
+  | A0 (D/C) | GPIO48 | data/command (`APP_LCD_A0`) |
   | RESET / LED | 3.3 V | `-1` in config (tied to 3.3 V) |
 
 - DFPlayer Mini (optional alternative player; **shares default GPIO21/47/14 with ST7735S** — reassign pins or set `APP_LCD_ENABLE 0` if using DFPlayer):
@@ -310,6 +314,11 @@ The page shows:
   mirror (`hmirror`) on or off immediately for both the video stream and model input. Either button
   turns orange with a warning when it differs from the boot default (`APP_CAMERA_VFLIP` /
   `APP_CAMERA_HMIRROR`, see [Camera](#camera)); settings are not saved and a reboot restores defaults.
+- **Xoay** (two arrow buttons, left / right): each press turns the picture by another 90 degrees,
+  after the flip and mirror; the current angle (clockwise) is shown next to the label. The sensor cannot
+  do this, so the firmware rotates the model input and the TFT picture and the browser rotates the video.
+  Not saved: 0° after a reboot. The raw camera JPEGs in the rating ZIP stay unrotated (`rotate` in the
+  log gives the angle).
 - **Chế độ**: Số / Tiếng Việt (Telex) / Tiếng Việt / Tiếng Anh, the current one highlighted.
   *Giọng đọc* shows the speech language; in Số mode the **VIE / ENG** buttons choose it (the board
   says "sẵn sàng" / "ready" in the new language).
@@ -335,7 +344,7 @@ kind of image it was trained on (`app/inc/app_camera_esp.h`):
 | Pins | ESP32-S3-EYE (XCLK 15, SIOD 4, SIOC 5, D0..D7 = 11 9 8 10 12 18 17 16, VSYNC 6, HREF 7, PCLK 13) |
 | Format | color JPEG, quality 12, XCLK 20 MHz, newest frame only, 2 frame buffers in PSRAM |
 | Size | QVGA 320x240, as the dataset |
-| Orientation | `APP_CAMERA_VFLIP 0`, `APP_CAMERA_HMIRROR 1` at boot: the orientation of the training images, checked on the board ("Lật dọc" off, "Lật ngang" on in the web page) |
+| Orientation | `APP_CAMERA_VFLIP 1`, `APP_CAMERA_HMIRROR 0` at boot ("Lật dọc" on, "Lật ngang" off in the web page), rotation 0. This is the picture of `0` / `1` turned by 180 degrees: mount the camera so that the web video is upright |
 | OV3660 | brightness +1, saturation -2 |
 | Model input | JPEG decoded at full size (320x240, fused ROM TJpgDec streaming tiles via `gray_reduce.c` when available) -> integer BT.601 luma (`(77*R + 150*G + 29*B) >> 8`) -> center square (240x240) -> integer bin box-average (`sum / area`) to 96x96, matched bit-for-bit by `decode_ov3660_gray96()` / `esp32_gray_reduce_96()` in `Esp32_WebChup/CE340_SignLang_Colab.ipynb`. Color models (`#define MODEL_CHANNELS 3` in `model_data.h`, notebook v8): the same pass also averages R, G and B separately over the same bins (`image_provider_get_frame()`, truncating `sum / area`) into a 96x96x3 input. Headers without `MODEL_CHANNELS` are grayscale |
 
@@ -367,7 +376,7 @@ Edit `app/inc/app_io.h`:
 - `APP_AP_SSID`, `APP_AP_PASS`, `APP_AP_IP`, `APP_AP_CHANNEL`, `APP_AP_MAX_CLIENTS`: the board's WiFi.
 - `APP_WIFI_TXPWR`: transmit power (lower = less supply droop).
 - `APP_I2S_*`, `APP_BUTTON_GPIO`: speaker and button pins.
-- `APP_SD_CLK`, `APP_SD_CMD`, `APP_SD_D0`: on-board microSD slot (39, 38, 40); `APP_VOLUME_PCT`: clip volume.
+- `APP_SD_CLK`, `APP_SD_CMD`, `APP_SD_D0`: on-board microSD slot (39, 38, 40); `APP_VOLUME_PCT`: clip volume (`idf.py menuconfig` > *Application Configuration* > *Speaker volume*).
 
 ## Build and flash
 
@@ -397,10 +406,27 @@ command, clients joining or leaving the WiFi, and a supervision report every 15 
 clients and free heap). Camera capture failures are logged and retried automatically; after 30
 consecutive capture failures the camera is reinitialized.
 
+For soak tests the 15 s `status:` line also carries, after a `|`: uptime (`up`), the frame rates of
+each stage over the window (`cam_fps` frames from the camera, `infer_fps` model results,
+`lcd_fps` frames drawn on the TFT, `web_fps` MJPEG frames sent to each browser and `viewers`), the
+mean and longest inference time, the longest pause between two results (`gap_max_ms`), camera
+failures and reinitializations since boot, and the lowest free internal heap since boot. The web
+page shows the same four rates separately (Camera / Model / TFT / Web). `.\dev.ps1 flash -Monitor`
+saves the serial log in `logs\`; `.\dev.ps1 log` (or `python tools/check_serial_log.py <log> --csv
+--plot`) checks it for crashes, reboots, falling frame rates and heap leaks, and writes
+`<log>_soak.csv` and `<log>_soak.png` (frame rates and heap over time).
+
 ## Serial console
 
-The firmware also starts an ESP-IDF console with the diagnostic and Wi-Fi commands `selftest`,
-`mem-dump`, `task-dump`, `cpu-dump`, `wifi-info`, `wifi-set`, and `wifi-clear`.
+The firmware also starts an ESP-IDF console with the diagnostic and Wi-Fi commands `sysinfo`,
+`selftest`, `mem-dump`, `task-dump`, `cpu-dump`, `wifi-info`, `wifi-set`, and `wifi-clear`.
+
+`sysinfo` prints a one-screen (about 32 lines) system summary: firmware and chip, reset reason,
+free / lowest / largest / total memory for internal RAM, DMA and PSRAM, tensor arena use, the model
+(architecture, input, classes, CRC32), the current state and mode, inference time, the frame rates of
+the camera, model, TFT and web video, camera settings and failures, display, WiFi and web, and the
+self-test results. The firmware prints it by itself when the system becomes ready (memory after
+initialization) and once more after 30 s of running (memory and frame rates under load).
 
 ## Model
 

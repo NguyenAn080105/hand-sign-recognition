@@ -21,6 +21,11 @@ void app_loop(void);
 // temporal sign filter on the next iteration (safe to call from any task).
 void app_core_notify_input_changed(void);
 
+// Prints a one-screen system summary (firmware, chip, memory, model, frame rates, camera, display,
+// network, self-test) to the console in one write. `when` names the moment, e.g. "at ready";
+// printed at ready, after 30 s of running and by the `sysinfo` console command.
+void app_core_print_sysinfo(const char *when);
+
 #ifdef __cplusplus
 }
 #endif

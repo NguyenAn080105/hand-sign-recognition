@@ -168,12 +168,13 @@ function Invoke-Log {
     } else {
         $logDir = Join-Path $RepoRoot "logs"
         if (Test-Path $logDir) {
-            $latest = Get-ChildItem -Path $logDir -Include *.txt, *.log -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $latest = Get-ChildItem -Path (Join-Path $logDir "*") -Include *.txt, *.log -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if ($latest) { $logFile = $latest.FullName }
         }
     }
     if (-not $logFile) { throw "Khong tim thay file log trong logs\. Truyen -Files <duong_dan_log>." }
-    & $Python (Join-Path $RepoRoot "tools\check_serial_log.py") $logFile
+    # Soak test: also writes <log>_soak.csv (FPS/RAM over time) and <log>_soak.png (needs matplotlib)
+    & $Python (Join-Path $RepoRoot "tools\check_serial_log.py") $logFile --csv --plot
     Assert-Exit "check_serial_log.py"
 }
 

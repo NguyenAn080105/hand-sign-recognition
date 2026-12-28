@@ -39,6 +39,7 @@ def main():
             ("eval_log", [], []),
             ("sign_filter", ["app/src/sign_filter.c"], []),
             ("gray_reduce", ["app/src/gray_reduce.c"], []),
+            ("img_rotate", ["app/src/img_rotate.c"], []),
             ("app_text", ["app/src/app_text.c"], []),
             ("web_ui", [], ["-I", "components/web_ui/include"]),
         ):

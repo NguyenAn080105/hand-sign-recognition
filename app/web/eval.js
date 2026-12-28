@@ -1,4 +1,4 @@
-// Đúng / Sai ratings and the ZIP export (see app/inc/eval_log.h).
+// Đúng / Sai ratings (manual), timed top-1 sampling (auto) and the ZIP export (see app/inc/eval_log.h).
 // Runs after the page script in app_io.c and uses its $ (getElementById) and S (last /state).
 // The ratings live in the memory of this page: reloading it loses them.
 (() => {
@@ -12,11 +12,29 @@
   const NAMES = {XAC_NHAN: 'Xác nhận', XOA: 'Xoá', KHOANG_TRANG: 'Khoảng trắng', NONE: 'Không có tay'};
   const COMMANDS = ['XAC_NHAN', 'XOA', 'KHOANG_TRANG'];
 
+  // Auto mode: after PREP_S seconds the page takes the newest frame every gap ms and scores its top-1
+  // (after the mode filter, what the board would type) against the chosen sign. No Đúng / Sai clicks.
+  const AUTO_KEY = 'handsign.eval.auto';
+  const PREP_S = 5, MIN_GAP = 200, MAX_GAP = 5000, DEFAULT_GAP = 500;
+  const MAX_SAMPLES = 200, DEFAULT_SAMPLES = 28;
+  const MAX_RETRY = 40;       // frame requests in a row that bring nothing new before a run gives up
+
   const log = [];
   let info = null, loading = false, busy = false, saved = true, mode = -1, unsavedCount = 0;
+  let method = 'manual', perSign = DEFAULT_SAMPLES, gapMs = DEFAULT_GAP, run = null, runs = 0, actx = null;
 
   const name = l => NAMES[l] || l;
   const say = text => { $('em').textContent = text; };
+  const el = id => $(id) || null;
+  const tr = (k, fallback) => (typeof L === 'function' ? L(k) : fallback);
+  const isAuto = e => e.method === 'auto';
+  const ofMethod = m => log.filter(e => isAuto(e) === (m === 'auto'));
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const clampInt = (v, lo, hi, fallback) => {
+    if (v === '' || v === null || v === undefined) return fallback;
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
+  };
 
   async function get(url) {
     const ctl = new AbortController();
@@ -75,7 +93,7 @@
   }
 
   async function rate(ok) {
-    if (busy || !info || !S) return;
+    if (busy || run || method === 'auto' || !info || !S) return;
     const at = new Date(), s = S, meta = info, tester = $('ew').value.trim() || DEFAULT_TESTER;   // what the tester is looking at right now
     if (s.boot !== meta.boot) return;
     const targetSeq = s.sq, targetGen = s.gen;
@@ -136,9 +154,9 @@
       if (issues.length) return say('Chưa ghi: ' + issues.join(', ') + '. Hãy đợi khung mới rồi bấm lại.');
 
       log.push({
-        time: stamp(at), tester, ok, expected, recognized, accepted, latched: now.latched,
+        method: 'manual', time: stamp(at), tester, ok, expected, recognized, accepted, latched: now.latched,
         shown: {label: s.last || NONE, pct: s.pct, seq: targetSeq}, mode: MODES[s.mi],
-        vflip: s.vf, hmirror: s.hm, boot: s.boot, gen: targetGen, first_seq: win[0].seq, frames: win, imgs, meta,
+        vflip: s.vf, hmirror: s.hm, rotate: s.rot || 0, boot: s.boot, gen: targetGen, first_seq: win[0].seq, frames: win, imgs, meta,
       });
       clearDownload();
       saved = false;
@@ -165,59 +183,282 @@
     if (!info || m < 0) return [];
     return info.labels.filter(l => canRateLabel(l, m));
   }
+  // Samples per sign of the current method (manual and auto are counted apart)
+  function counts() {
+    const n = {};
+    for (const e of ofMethod(method)) n[e.expected] = (n[e.expected] || 0) + 1;
+    return n;
+  }
   function updateProgress() {
     const ep = $('ep');
     if (!ep) return;
     const valid = modeLabels(mode >= 0 ? mode : (S ? S.mi : -1));
     if (!valid.length) { ep.textContent = '0/0'; return; }
-    const tested = new Set(log.map(e => e.expected));
-    const done = valid.filter(l => tested.has(l)).length;
-    ep.textContent = done + '/' + valid.length;
+    const n = counts(), cur = $('ex').value;
+    const done = valid.filter(l => (n[l] || 0) >= perSign).length;
+    ep.textContent = (cur ? name(cur) + ' ' + (n[cur] || 0) + '/' + perSign + ' · ' : '') + done + '/' + valid.length;
   }
   function nextLabel() {
-    if (busy || !info) return;
+    if (busy || run || !info) return;
     const m = mode >= 0 ? mode : (S ? S.mi : 1);
     const valid = modeLabels(m);
     if (!valid.length) return;
-    const ex = $('ex'), tested = new Set(log.map(e => e.expected));
+    const ex = $('ex'), n = counts(), full = l => (n[l] || 0) >= perSign;
     const cur = valid.indexOf(ex.value);
     let pick = null;
     for (let step = 1; step <= valid.length; step++) {
       const cand = valid[(cur + step) % valid.length];
-      if (!tested.has(cand)) { pick = cand; break; }
+      if (!full(cand)) { pick = cand; break; }
     }
+    const left = valid.filter(l => !full(l)).length;
     if (pick) {
       ex.value = pick;
-      say('Đang thử tiếp: ' + name(pick) + ' (chưa thử còn ' + valid.filter(l => !tested.has(l)).length + '/' + valid.length + ').');
+      say('Đang thử tiếp: ' + name(pick) + ' (' + (n[pick] || 0) + '/' + perSign + ' mẫu; còn ' + left + '/' +
+          valid.length + ' ký hiệu chưa đủ mẫu).');
     } else {
       pick = valid[(cur + 1) % valid.length];
       ex.value = pick;
-      say('Đã thử đủ ' + valid.length + '/' + valid.length + ' ký hiệu trong chế độ này. Chuyển sang ' + name(pick) + '.');
+      say('Đã đủ ' + perSign + ' mẫu cho cả ' + valid.length + ' ký hiệu trong chế độ này. Chuyển sang ' + name(pick) + '.');
     }
+    updateProgress();
+  }
+  function runLines() {
+    const byRun = new Map();
+    for (const e of ofMethod('auto')) {
+      if (!byRun.has(e.run)) byRun.set(e.run, []);
+      byRun.get(e.run).push(e);
+    }
+    return Array.from(byRun.values(), list => {
+      const good = list.filter(e => e.ok).length, wrong = {};
+      for (const e of list) if (!e.ok) wrong[e.recognized] = (wrong[e.recognized] || 0) + 1;
+      const conf = Object.keys(wrong).sort((a, b) => wrong[b] - wrong[a]).map(k => name(k) + ' ×' + wrong[k]).join(', ');
+      return 'Lượt ' + list[0].run + ' · ' + name(list[0].expected) + ': đúng ' + good + '/' + list.length +
+             ' (' + (good * 100 / list.length).toFixed(1) + '%)' + (conf ? ' · nhầm thành ' + conf : '');
+    });
   }
   function show() {
-    const right = log.filter(e => e.ok).length;
+    const mine = ofMethod(method), right = mine.filter(e => e.ok).length;
     $('nd').textContent = right;
-    $('ns').textContent = log.length - right;
+    $('ns').textContent = mine.length - right;
     updateProgress();
-    const lines = log.map(line).slice(-5).reverse();
+    const lines = (method === 'auto' ? runLines() : mine.map(line)).slice(-5).reverse();
+    if (method === 'manual' && mine.length) {
+      const last = mine[mine.length - 1].expected, n = counts()[last] || 0;
+      if (n === perSign) lines.unshift('Đã đủ ' + perSign + ' mẫu cho ' + name(last) + '. Bấm Tiếp để sang ký hiệu khác.');
+    }
     if (!saved && unsavedCount >= 20 && unsavedCount % 20 === 0)
       lines.unshift('⚠ Đã có ' + unsavedCount + ' lần chưa xuất ZIP — nên bấm Xuất ZIP để lưu.');
-    say(lines.join('\n') || 'Chưa có đánh giá nào.');
+    say(lines.join('\n') || (method === 'auto'
+      ? 'Chọn ký hiệu, số mẫu và khoảng cách giữa hai lần ghi rồi bấm Bắt đầu. Có ' + PREP_S + ' giây để chuẩn bị tay.'
+      : 'Chưa có đánh giá nào.'));
   }
   function buttons() {
-    $('ed').disabled = $('es').disabled = busy || !info || !S || !S.sq || S.st !== 'ready' || S.boot !== info.boot;
-    $('eu').disabled = $('ez').disabled = busy || !log.length;
-    if ($('en')) $('en').disabled = busy || !info;
+    const idle = !busy && !run;
+    $('ed').disabled = $('es').disabled = !idle || method === 'auto' || !info || !S || !S.sq || S.st !== 'ready' ||
+                                          S.boot !== info.boot;
+    $('eu').disabled = $('ez').disabled = !idle || !log.length;
+    if ($('en')) $('en').disabled = !idle || !info;
+    const go = el('eGo');
+    if (go) go.disabled = !run && (busy || !info || !S || !S.sq || S.st !== 'ready' || S.boot !== info.boot);
+    for (const id of ['ex', 'eN', 'eDly', 'emM', 'emA']) if (el(id)) el(id).disabled = !!run;
   }
+  // In auto mode the last entry is a whole run: undo removes every sample of it.
   function undo() {
-    if (busy || !log.length) return;
-    log.pop();
+    if (busy || run || !log.length) return;
+    const last = log[log.length - 1];
+    let removed = 0;
+    if (isAuto(last)) {
+      while (log.length && isAuto(log[log.length - 1]) && log[log.length - 1].run === last.run) { log.pop(); removed++; }
+    } else {
+      log.pop();
+      removed = 1;
+    }
     clearDownload();
     saved = !log.length;
-    unsavedCount = Math.max(0, unsavedCount - 1);
+    unsavedCount = Math.max(0, unsavedCount - removed);
+    show();
+    if (isAuto(last)) say('Đã bỏ lượt ' + last.run + ' (' + removed + ' mẫu của ' + name(last.expected) + ').\n' + $('em').textContent);
+    buttons();
+  }
+
+  /* ---------- auto mode ---------- */
+
+  function beep(freq, ms) {
+    try {
+      const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AC) return;
+      actx = actx || new AC();
+      if (actx.state === 'suspended') actx.resume();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = freq;
+      g.gain.value = 0.08;
+      o.connect(g);
+      g.connect(actx.destination);
+      o.start();
+      o.stop(actx.currentTime + ms / 1000);
+    } catch (e) { /* sound is only a cue */ }
+  }
+  function countdown(text, go) {
+    const cd = el('eCd');
+    if (!cd) return;
+    cd.hidden = text === null;
+    cd.textContent = text === null ? '' : text;
+    if (cd.classList) cd.classList.toggle('go', !!go);
+  }
+  function loadSettings() {
+    try {
+      const o = JSON.parse(localStorage.getItem(AUTO_KEY) || '{}');
+      if (o.method === 'auto' || o.method === 'manual') method = o.method;
+      perSign = clampInt(o.perSign, 1, MAX_SAMPLES, DEFAULT_SAMPLES);
+      gapMs = clampInt(o.gapMs, MIN_GAP, MAX_GAP, DEFAULT_GAP);
+    } catch (e) { /* storage can be blocked */ }
+    if (el('eN')) el('eN').value = perSign;
+    if (el('eDly')) el('eDly').value = gapMs;
+  }
+  function saveSettings() {
+    try {
+      localStorage.setItem(AUTO_KEY, JSON.stringify({method, perSign, gapMs}));
+    } catch (e) { /* the values still apply to this page */ }
+  }
+  function readInputs() {
+    if (el('eN')) el('eN').value = perSign = clampInt(el('eN').value, 1, MAX_SAMPLES, perSign);
+    if (el('eDly')) el('eDly').value = gapMs = clampInt(el('eDly').value, MIN_GAP, MAX_GAP, gapMs);
+    saveSettings();
+    updateProgress();
+  }
+  function setMethod(m) {
+    if (run || (m !== 'auto' && m !== 'manual')) return;
+    method = m;
+    saveSettings();
+    const auto = m === 'auto';
+    for (const [id, on] of [['emM', !auto], ['emA', auto]]) {
+      const b = el(id);
+      if (b && b.classList) b.classList.toggle('on', on);
+      if (b && b.setAttribute) b.setAttribute('aria-pressed', on);
+    }
+    for (const id of ['ed', 'es']) if ($(id)) $(id).hidden = auto;
+    if (el('eGo')) el('eGo').hidden = !auto;
+    if (el('eDlyBox')) el('eDlyBox').hidden = !auto;
+    countdown(null);
     show();
     buttons();
+  }
+  function setGoLabel(running) {
+    const go = el('eGo');
+    if (!go) return;
+    const key = running ? 'autoStop' : 'autoStart';
+    if (go.dataset) go.dataset.t = key;   // the page's language switch keeps the right label
+    go.textContent = tr(key, running ? 'Dừng' : 'Bắt đầu');
+    if (go.classList) go.classList.toggle('text-err', running);
+  }
+
+  // Takes the newest frame if it is newer than the last sample. Returns {entry}, {retry} or {fatal}.
+  async function takeSample(r) {
+    const s = S;
+    if (!s || s.boot !== r.boot) return {fatal: 'board vừa khởi động lại'};
+    if (s.mi !== r.mi) return {fatal: 'chế độ gõ đã đổi giữa chừng'};
+    let reply;
+    try {
+      reply = await getJson('/eval?n=1&boot=' + r.boot);
+    } catch (e) {
+      if (e.status === 409) return {fatal: 'board vừa khởi động lại'};
+      return {retry: 'mất kết nối'};
+    }
+    if (reply.boot !== r.boot) return {fatal: 'board vừa khởi động lại'};
+    const f = reply.frames && reply.frames[reply.frames.length - 1];
+    if (!f || !Number.isSafeInteger(f.sq) || f.sq <= r.lastSeq) return {retry: 'chưa có khung mới'};
+    if (f.mi !== r.mi) return {fatal: 'chế độ gõ đã đổi giữa chừng'};
+    if (f.gen !== r.gen) return {fatal: 'hướng camera đã đổi giữa chừng'};
+    const d = decode(f, r.meta);
+    let img;
+    try {
+      img = await images(r.boot, d, ['sample']);
+    } catch (e) {
+      return {fatal: 'board vừa khởi động lại'};
+    }
+    if (img.issue) return {retry: img.issue};
+    const predicted = seen(d), [rawTop1, rawPct] = d.raw_top5_pct[0];
+    return {entry: {
+      method: 'auto', run: r.id, sample: r.done + 1, time: stamp(new Date()), tester: r.tester, ok: predicted === r.label,
+      expected: r.label, recognized: predicted, predicted_pct: d.mode_top[0][1] > 0 ? d.mode_top[0][1] : 0,
+      raw_top1: rawTop1, raw_top1_pct: rawPct, raw_ok: rawTop1 === r.label, accepted: null, latched: d.latched,
+      filter_event: d.event || null, filter_class: d.event_class, gap_ms: r.gap, prep_s: PREP_S,
+      shown: {label: s.last || NONE, pct: s.pct, seq: f.sq}, mode: MODES[r.mi],
+      vflip: s.vf, hmirror: s.hm, rotate: s.rot || 0, boot: r.boot, gen: r.gen, first_seq: f.sq,
+      frames: [d], imgs: [img], meta: r.meta,
+    }};
+  }
+
+  async function startAuto() {
+    if (run) { run.stop = true; return; }
+    if (busy || method !== 'auto' || !info || !S) return;
+    readInputs();
+    const s = S, meta = info, label = $('ex').value;
+    if (s.boot !== meta.boot || s.st !== 'ready' || !Number.isSafeInteger(s.sq) || !Number.isSafeInteger(s.gen))
+      return say('Chưa chạy: board chưa sẵn sàng.');
+    if (!label) return say('Chưa chạy: hãy chọn ký hiệu cần thử trong ô bên trái (hoặc bấm Tiếp).');
+    if (!meta.labels.includes(label) || !canRateLabel(label, s.mi))
+      return say('Chưa chạy: hãy chọn ký hiệu phù hợp với chế độ hiện tại.');
+    const r = run = {
+      id: ++runs, label, n: perSign, gap: gapMs, done: 0, ok: 0, stop: false, boot: s.boot, gen: s.gen, mi: s.mi,
+      meta, lastSeq: s.sq, tester: $('ew').value.trim() || DEFAULT_TESTER,
+    };
+    setGoLabel(true);
+    buttons();
+    let why = null;
+    try {
+      for (let left = PREP_S; left > 0 && !r.stop; left--) {
+        countdown(String(left));
+        say('Lượt ' + r.id + ' · ' + name(label) + ': chuẩn bị tay, bắt đầu ghi sau ' + left + ' giây.');
+        beep(660, 90);
+        for (let k = 0; k < 10 && !r.stop; k++) await sleep(100);
+      }
+      if (!r.stop) beep(990, 250);
+      // Only frames inferred after the countdown count
+      if (S && S.boot === r.boot && Number.isSafeInteger(S.sq)) r.lastSeq = Math.max(r.lastSeq, S.sq);
+      let misses = 0;
+      while (!r.stop && r.done < r.n) {
+        if (el('rateBody') && el('rateBody').hidden) { why = 'đã đóng phần test'; break; }
+        if (el('testWrap') && el('testWrap').hidden) { why = 'đã đóng phần test'; break; }
+        const t0 = Date.now(), got = await takeSample(r);
+        if (got.fatal) { why = got.fatal; break; }
+        if (got.retry) {
+          if (++misses > MAX_RETRY) { why = got.retry; break; }
+          await sleep(80);
+          continue;
+        }
+        misses = 0;
+        const e = got.entry;
+        log.push(e);
+        r.lastSeq = e.first_seq;
+        r.done++;
+        if (e.ok) r.ok++;
+        saved = false;
+        unsavedCount++;
+        clearDownload();
+        countdown(r.done + '/' + r.n, true);
+        $('nd').textContent = ofMethod('auto').filter(x => x.ok).length;
+        $('ns').textContent = ofMethod('auto').filter(x => !x.ok).length;
+        updateProgress();
+        say('Lượt ' + r.id + ' · ' + name(label) + ': mẫu ' + r.done + '/' + r.n + ' → ' + name(e.recognized) + ' ' +
+            e.predicted_pct + '% ' + (e.ok ? '✓' : '✗') + ' · đúng ' + r.ok + '/' + r.done);
+        if (r.done < r.n && !r.stop) await sleep(Math.max(0, r.gap - (Date.now() - t0)));
+      }
+    } finally {
+      run = null;
+      setGoLabel(false);
+      countdown(null);
+      beep(r.done >= r.n ? 880 : 330, 300);
+      const head = 'Lượt ' + r.id + ' · ' + name(label) + ': ' +
+        (r.done >= r.n ? 'xong' : (why ? 'dừng vì ' + why : 'đã dừng') + ' sau ' + r.done + '/' + r.n + ' mẫu') +
+        (r.done ? ', đúng ' + r.ok + '/' + r.done + ' (' + (r.ok * 100 / r.done).toFixed(1) + '%).' : '.');
+      show();
+      if (r.done >= r.n) nextLabel();
+      const next = r.done >= r.n ? '\nKế tiếp: ' + name($('ex').value) + '. Bấm Bắt đầu khi sẵn sàng.' : '';
+      const unsaved = unsavedCount >= 100 ? '\n⚠ Có ' + unsavedCount + ' mẫu chưa xuất ZIP — nên bấm Tải file ZIP.' : '';
+      say(head + next + unsaved + '\n\n' + runLines().slice(-5).reverse().join('\n'));
+      buttons();
+    }
   }
 
   /* ---------- report ---------- */
@@ -250,11 +491,44 @@
     return why + ' | EMA ' + e.expected + ' cao nhất ' + ema + '% (cần ' + need + '%) | raw trung bình: ' + mean;
   }
 
+  // Per-sign scores of the auto samples: top-1 after the mode filter (the verdict) and raw top-1
+  function autoStats(entries, labels) {
+    const rows = new Map(), conf = {}, cols = new Set();
+    for (const e of entries) {
+      if (!rows.has(e.expected)) rows.set(e.expected, {l: e.expected, n: 0, ok: 0, rawOk: 0, pct: 0, wrong: {}});
+      const r = rows.get(e.expected);
+      r.n++;
+      r.pct += e.predicted_pct;
+      if (e.ok) r.ok++;
+      if (e.raw_ok) r.rawOk++;
+      if (!e.ok) r.wrong[e.recognized] = (r.wrong[e.recognized] || 0) + 1;
+      conf[e.expected] = conf[e.expected] || {};
+      conf[e.expected][e.recognized] = (conf[e.expected][e.recognized] || 0) + 1;
+      cols.add(e.recognized);
+    }
+    const order = l => (labels.includes(l) ? labels.indexOf(l) : labels.length);
+    const list = Array.from(rows.values()).sort((a, b) => order(a.l) - order(b.l)).map(r => ({
+      ...r, meanPct: r.pct / r.n,
+      conf: Object.keys(r.wrong).sort((a, b) => r.wrong[b] - r.wrong[a]).map(k => k + ' ×' + r.wrong[k]).join(', '),
+    }));
+    const total = entries.length, ok = entries.filter(e => e.ok).length, rawOk = entries.filter(e => e.raw_ok).length;
+    const signs = list.map(r => r.l);
+    return {
+      total, ok, rawOk, rows: list, conf, signs,
+      cols: [...signs, ...[...cols].filter(c => !signs.includes(c)).sort((a, b) => order(a) - order(b))],
+      meanPct: total ? entries.reduce((a, e) => a + e.predicted_pct, 0) / total : 0,
+      macro: list.length ? list.reduce((a, r) => a + r.ok / r.n, 0) / list.length : 0,
+    };
+  }
+  const pctOf = (a, b) => (b ? (a * 100 / b).toFixed(1) + '%' : '-');
+  const csvCell = v => (/[",\r\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+  const csv = rows => '\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+
   function report(tester, when, boots) {
     const L = [...new Set(Object.values(boots).flatMap(meta => meta.labels))];
+    const manual = ofMethod('manual'), auto = ofMethod('auto');
     const out = [], put = s => out.push(s === undefined ? '' : s);
-    const right = log.filter(e => e.ok).length;
-    const rate = (a, b) => (b ? (a * 100 / b).toFixed(1) + '%' : '-');
+    const right = manual.filter(e => e.ok).length;
     put('BÁO CÁO ĐÁNH GIÁ NHẬN DIỆN KÝ HIỆU TAY');
     put('Người thử: ' + tester + ' | Xuất lúc: ' + when);
     for (const meta of Object.values(boots)) {
@@ -263,41 +537,63 @@
       put('Ngưỡng: vào ' + F.enter_pct + '%, giữ ' + F.stay_pct + '%, cách hạng 2 ' + F.margin_pct + '%, giữ ' + F.hold_ms +
           ' ms; ký hiệu lệnh: vào ' + F.cmd_enter_pct + '%, giữ ' + F.cmd_hold_ms + ' ms; EMA alpha ' + F.alpha_pct / 100);
     }
-    put();
-    put('TỔNG: ' + log.length + ' lần, Đúng ' + right + ', Sai ' + (log.length - right) + ', tỉ lệ đúng ' + rate(right, log.length));
-    put();
-    put('THEO KÝ HIỆU');
-    put(cell('Ký hiệu', 14) + cell('Đúng', 6) + cell('Sai', 6) + cell('Tỉ lệ', 8) + 'Nhầm thành');
-    for (const l of L) {
-      const es = log.filter(e => e.expected === l);
-      if (!es.length) continue;
-      const good = es.filter(e => e.ok).length, n = {};
-      for (const e of es) if (!e.ok) {
-        const k = e.recognized === l && e.accepted !== l ? l + ' chưa chấp nhận' : e.recognized;
-        n[k] = (n[k] || 0) + 1;
+    if (manual.length) {
+      put();
+      put('=== CHẤM THỦ CÔNG (người thử bấm Đúng / Sai) ===');
+      put('TỔNG: ' + manual.length + ' lần, Đúng ' + right + ', Sai ' + (manual.length - right) + ', tỉ lệ đúng ' + pctOf(right, manual.length));
+      put();
+      put('THEO KÝ HIỆU');
+      put(cell('Ký hiệu', 14) + cell('Đúng', 6) + cell('Sai', 6) + cell('Tỉ lệ', 8) + 'Nhầm thành');
+      for (const l of L) {
+        const es = manual.filter(e => e.expected === l);
+        if (!es.length) continue;
+        const good = es.filter(e => e.ok).length, n = {};
+        for (const e of es) if (!e.ok) {
+          const k = e.recognized === l && e.accepted !== l ? l + ' chưa chấp nhận' : e.recognized;
+          n[k] = (n[k] || 0) + 1;
+        }
+        put(cell(l, 14) + cell(good, 6) + cell(es.length - good, 6) + cell(pctOf(good, es.length), 8) +
+            Object.keys(n).sort((a, b) => n[b] - n[a]).map(k => k + ' x' + n[k]).join(', '));
       }
-      put(cell(l, 14) + cell(good, 6) + cell(es.length - good, 6) + cell(rate(good, es.length), 8) +
-          Object.keys(n).sort((a, b) => n[b] - n[a]).map(k => k + ' x' + n[k]).join(', '));
+      const left = L.filter(l => !manual.some(e => e.expected === l));
+      put();
+      put('CHƯA THỬ: ' + (left.join(' ') || 'không còn'));
+      put();
+      put('CÁC LẦN SAI');
+      manual.forEach((e, i) => {
+        if (!e.ok) put('#' + pad(i + 1, 3) + ' ' + e.mode + ' | ' + e.expected + ' -> ' + e.recognized + ' | ' + diagnose(e));
+      });
+      if (right === manual.length) put('không có');
     }
-    const left = L.filter(l => !log.some(e => e.expected === l));
-    put();
-    put('CHƯA THỬ: ' + (left.join(' ') || 'không còn'));
-    put();
-    put('CÁC LẦN SAI');
-    log.forEach((e, i) => {
-      if (!e.ok) put('#' + pad(i + 1, 3) + ' ' + e.mode + ' | ' + e.expected + ' -> ' + e.recognized + ' | ' + diagnose(e));
-    });
-    if (right === log.length) put('không có');
+    if (auto.length) {
+      const A = autoStats(auto, L), gaps = [...new Set(auto.map(e => e.gap_ms))].join(', ');
+      put();
+      put('=== CHẤM TỰ ĐỘNG (top-1 từng khung so với ký hiệu cần thử) ===');
+      put('Chuẩn bị ' + PREP_S + ' s, khoảng cách giữa hai mẫu: ' + gaps + ' ms, số lượt: ' + new Set(auto.map(e => e.run)).size);
+      put('TỔNG: ' + A.total + ' mẫu, Đúng ' + A.ok + ', Sai ' + (A.total - A.ok) + ', độ chính xác top-1 ' + pctOf(A.ok, A.total) +
+          ' (trung bình theo ký hiệu ' + (A.macro * 100).toFixed(1) + '%)');
+      put('Top-1 của model gốc (trước lọc chế độ): ' + pctOf(A.rawOk, A.total) + ' | độ tin cậy top-1 trung bình ' + A.meanPct.toFixed(1) + '%');
+      put();
+      put(cell('Ký hiệu', 14) + cell('Mẫu', 6) + cell('Đúng', 6) + cell('Tỉ lệ', 8) + cell('Gốc', 8) + cell('Tin cậy', 9) + 'Nhầm thành');
+      for (const r of A.rows)
+        put(cell(r.l, 14) + cell(r.n, 6) + cell(r.ok, 6) + cell(pctOf(r.ok, r.n), 8) + cell(pctOf(r.rawOk, r.n), 8) +
+            cell(r.meanPct.toFixed(1) + '%', 9) + (r.conf || '-'));
+      put();
+      put('Ma trận nhầm lẫn: auto_confusion.csv (hàng = ký hiệu cần thử, cột = top-1). Từng mẫu: auto_samples.csv.');
+    }
     put();
     put('CÁCH ĐỌC');
-    put('events.jsonl: mỗi dòng một lần đánh giá. expected = ký hiệu người thử làm, recognized = board hiểu là gì,');
-    put('  accepted = ký hiệu được chấp nhận trong lần này, latched = ký hiệu còn giữ lúc bấm, shown = nhãn trên màn hình.');
-    put('  frames = tới ' + HISTORY + ' khung mới kể từ lần chấm trước trong cùng boot và cấu hình đầu vào (gen).');
+    put('events.jsonl: mỗi dòng một lần đánh giá, method = manual (người chấm) hoặc auto (tự động).');
+    put('  expected = ký hiệu người thử làm, recognized = board hiểu là gì,');
+    put('  manual: accepted = ký hiệu được chấp nhận trong lần này, latched = ký hiệu còn giữ lúc bấm, shown = nhãn trên màn hình.');
+    put('  manual: frames = tới ' + HISTORY + ' khung mới kể từ lần chấm trước trong cùng boot và cấu hình đầu vào (gen).');
+    put('  auto: một khung mỗi mẫu; recognized = top-1 sau lọc chế độ (chưa qua bộ lọc giữ), raw_top1 = top-1 của model gốc.');
     put('  raw = 38 điểm gốc của model trước khi lọc theo chế độ (x raw_scale, thứ tự labels theo boot trong session.json).');
     put('  mode_top = hạng 1, 2 sau lọc chế độ. ema_rounded_pct = điểm EMA nguyên mà bộ lọc dùng (từ 0.5% trở lên).');
     put('images/*.png: đúng ảnh xám 96x96 đã đưa vào model. images/*.jpg: ảnh camera của cùng khung hình.');
     put('  best = khung model cho ký hiệu đúng điểm cao nhất, click = lúc bấm, wrong = khung thấy nhầm rõ nhất.');
     put('  Tay có thể đã rời đi ở ảnh click: khi phân tích, ưu tiên best và wrong.');
+    put('images/auto/<ký hiệu>/: ảnh của từng mẫu tự động, tên tệp có số lượt, số mẫu, dung/sai và top-1.');
     return out.join('\r\n') + '\r\n';
   }
 
@@ -440,13 +736,14 @@
 
   function htmlReport(tester, when, boots, records) {
     const L = [...new Set(Object.values(boots).flatMap(meta => meta.labels))];
-    const total = log.length, right = log.filter(e => e.ok).length, failCount = total - right;
+    const manual = ofMethod('manual'), auto = ofMethod('auto');
+    const total = manual.length, right = manual.filter(e => e.ok).length, failCount = total - right;
     const pctStr = (a, b) => (b ? (a * 100 / b).toFixed(1) + '%' : '-');
     const buckets = {MODEL: 0, GATE: 0, MODE: 0, NONE_FP: 0};
     const fails = [];
     records.forEach((rec, i) => {
       const e = log[i];
-      if (!e.ok) {
+      if (!isAuto(e) && !e.ok) {
         const cls = classifyFail(e);
         buckets[cls.code]++;
         fails.push({id: i + 1, e, rec, cls});
@@ -462,7 +759,7 @@
     }
     const perLabel = [];
     for (const l of L) {
-      const es = log.filter(e => e.expected === l);
+      const es = manual.filter(e => e.expected === l);
       if (!es.length) continue;
       const good = es.filter(e => e.ok).length, conf = {};
       for (const e of es) if (!e.ok) {
@@ -509,10 +806,14 @@
       '.figs{display:flex;flex-wrap:wrap;gap:12px}figure{margin:0;background:#121916;padding:8px;border-radius:8px;text-align:center}' +
       'img.m{width:96px;height:96px;image-rendering:pixelated;border-radius:4px;vertical-align:top;margin-right:6px}' +
       'img.c{height:96px;border-radius:4px;vertical-align:top}figcaption{font-size:12px;color:#9fb3a8;margin-top:4px}' +
-      '.sub{color:#9fb3a8;font-size:13px}.ok{color:#7fd1b0}</style></head><body>' +
+      '.sub{color:#9fb3a8;font-size:13px}.ok{color:#7fd1b0}' +
+      'table.cm{width:auto;max-width:none}table.cm th,table.cm td{padding:4px 6px;text-align:center;font-size:12px;min-width:22px}' +
+      'td.hit{background:#1f5c3f;color:#e8efe9;font-weight:bold}td.miss{background:#5c2626;color:#ffd7d3}td.zero{color:#3d4c45}' +
+      '.scroll{overflow-x:auto;max-width:100%}.figs.small figure{padding:5px}.figs.small img.m,.figs.small img.c{height:72px}' +
+      '.figs.small img.m{width:72px}</style></head><body>' +
       '<h1>Báo cáo đánh giá nhận diện ký hiệu tay</h1>' +
       '<div class="sub">Người thử: <b>' + esc(tester) + '</b> · Xuất lúc: ' + esc(when) + '<br>' + bootLines + '</div>' +
-      '<div class="kpis">' +
+      (manual.length ? '<h2>Chấm thủ công</h2><div class="kpis">' +
       '<div class="kpi"><span>Tổng thử</span><b>' + total + '</b></div>' +
       '<div class="kpi"><span>Đúng</span><b class="ok">' + right + '</b></div>' +
       '<div class="kpi"><span>Sai</span><b style="color:#ff7b72">' + failCount + '</b></div>' +
@@ -524,11 +825,54 @@
       '<div class="tip">' + esc(advice) + '</div>' +
       '<h2>Theo ký hiệu (yếu nhất lên đầu)</h2>' +
       '<table><thead><tr><th>Ký hiệu</th><th>Đúng</th><th>Sai</th><th>Tỉ lệ</th><th>Nhầm thành</th></tr></thead><tbody>' + rows + '</tbody></table>' +
-      '<h2>Chi tiết các lần Sai (' + failCount + ')</h2>' + cards + '</body></html>\n';
+      '<h2>Chi tiết các lần Sai (' + failCount + ')</h2>' + cards : '') +
+      autoHtml(auto, records, L) + '</body></html>\n';
+  }
+
+  const MAX_FAIL_FIGS = 150;
+  function autoHtml(auto, records, L) {
+    if (!auto.length) return '';
+    const A = autoStats(auto, L), byEntry = new Map(log.map((e, i) => [e, records[i]]));
+    const gaps = [...new Set(auto.map(e => e.gap_ms))].join(', ');
+    const rows = A.rows.map(r =>
+      '<tr><td><b>' + esc(name(r.l)) + '</b></td><td>' + r.n + '</td><td>' + r.ok + '</td><td>' + (r.n - r.ok) +
+      '</td><td><b>' + pctOf(r.ok, r.n) + '</b></td><td>' + pctOf(r.rawOk, r.n) + '</td><td>' + r.meanPct.toFixed(1) +
+      '%</td><td>' + esc(r.conf || '-') + '</td></tr>').join('');
+    const head = '<tr><th>Cần thử \\ Top-1</th>' + A.cols.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr>';
+    const body = A.signs.map(l => '<tr><th>' + esc(l) + '</th>' + A.cols.map(c => {
+      const v = (A.conf[l] || {})[c] || 0;
+      return '<td class="' + (!v ? 'zero' : c === l ? 'hit' : 'miss') + '">' + v + '</td>';
+    }).join('') + '</tr>').join('');
+    const wrong = auto.filter(e => !e.ok);
+    const figs = wrong.slice(0, MAX_FAIL_FIGS).map(e => {
+      const im = byEntry.get(e).images[0];
+      return '<figure><img class="m" src="' + esc(im.model_png) + '" alt="model 96x96">' +
+        (im.camera_jpg ? '<img class="c" src="' + esc(im.camera_jpg) + '" alt="camera">' : '') +
+        '<figcaption>' + esc('L' + e.run + '#' + e.sample + ' ' + e.expected + ' → ' + e.recognized + ' ' + e.predicted_pct + '%') +
+        '</figcaption></figure>';
+    }).join('');
+    return '<h2>Chấm tự động (top-1 từng khung)</h2>' +
+      '<div class="sub">Chuẩn bị ' + PREP_S + ' s, khoảng cách giữa hai mẫu ' + esc(gaps) + ' ms, ' +
+      new Set(auto.map(e => e.run)).size + ' lượt. Kết quả lấy top-1 sau lọc chế độ của từng khung (chưa qua bộ lọc giữ).</div>' +
+      '<div class="kpis">' +
+      '<div class="kpi"><span>Tổng mẫu</span><b>' + A.total + '</b></div>' +
+      '<div class="kpi"><span>Đúng</span><b class="ok">' + A.ok + '</b></div>' +
+      '<div class="kpi"><span>Sai</span><b style="color:#ff7b72">' + (A.total - A.ok) + '</b></div>' +
+      '<div class="kpi"><span>Độ chính xác</span><b>' + pctOf(A.ok, A.total) + '</b></div>' +
+      '<div class="kpi"><span>TB theo ký hiệu</span><b>' + (A.macro * 100).toFixed(1) + '%</b></div>' +
+      '<div class="kpi"><span>Top-1 model gốc</span><b>' + pctOf(A.rawOk, A.total) + '</b></div>' +
+      '<div class="kpi"><span>Tin cậy TB</span><b>' + A.meanPct.toFixed(1) + '%</b></div></div>' +
+      '<h2>Theo ký hiệu</h2>' +
+      '<table><thead><tr><th>Ký hiệu</th><th>Mẫu</th><th>Đúng</th><th>Sai</th><th>Độ chính xác</th><th>Top-1 gốc</th>' +
+      '<th>Tin cậy TB</th><th>Nhầm thành</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<h2>Ma trận nhầm lẫn</h2><div class="scroll"><table class="cm"><thead>' + head + '</thead><tbody>' + body +
+      '</tbody></table></div>' +
+      '<h2>Các mẫu sai (' + wrong.length + (wrong.length > MAX_FAIL_FIGS ? ', hiện ' + MAX_FAIL_FIGS + ' mẫu đầu' : '') + ')</h2>' +
+      (figs ? '<div class="figs small">' + figs + '</div>' : '<p class="ok">Không có mẫu sai nào.</p>');
   }
 
   function downloadZip() {
-    const count = log.reduce((n, e) => n + e.imgs.reduce((m, p) => m + (p.jpg ? 2 : 1), 0), 4);
+    const count = log.reduce((n, e) => n + e.imgs.reduce((m, p) => m + (p.jpg ? 2 : 1), 0), 6);
     if (count > ZIP_MAX_ENTRIES) throw new Error('ZIP chỉ chứa tối đa ' + ZIP_MAX_ENTRIES + ' mục.');
     const now = new Date(), when = stamp(now), enc = new TextEncoder(), pics = [];
     const testers = [...new Set(log.map(e => e.tester))];
@@ -537,8 +881,11 @@
     const records = log.map((e, i) => {
       const {ok, imgs, meta, ...rest} = e;
       const list = imgs.map(p => {
-        const base = 'images/' + pad(i + 1, 3) + '_' + (ok ? 'dung_' : 'sai_') + e.expected +
-                     (ok ? '' : '_thanh_' + e.recognized) + '_' + p.role + '_b' + e.boot + '_sq' + p.seq;
+        const base = isAuto(e)
+          ? 'images/auto/' + e.expected + '/L' + pad(e.run, 3) + '_' + pad(e.sample, 3) + '_' + (ok ? 'dung' : 'sai_thanh_' + e.recognized) +
+            '_b' + e.boot + '_sq' + p.seq
+          : 'images/' + pad(i + 1, 3) + '_' + (ok ? 'dung_' : 'sai_') + e.expected +
+            (ok ? '' : '_thanh_' + e.recognized) + '_' + p.role + '_b' + e.boot + '_sq' + p.seq;
         pics.push([base + '.png', p.png]);
         if (p.jpg) pics.push([base + '.jpg', p.jpg]);
         return {role: p.role, roles: p.roles, boot: e.boot, seq: p.seq,
@@ -550,11 +897,32 @@
     const fold = t => t.replace(/Đ/g, 'D').replace(/đ/g, 'd').normalize('NFD').replace(/[^A-Za-z0-9_-]/g, '');
     const who = testers.map(fold).filter(Boolean).join('_') || 'test';
     const file = 'danhgia_' + who + '_' + when.slice(0, 16).replace(/[-:]/g, '').replace('T', '_') + '.zip';
+    const auto = ofMethod('auto'), extra = [];
+    if (auto.length) {
+      const L = [...new Set(Object.values(boots).flatMap(meta => meta.labels))], A = autoStats(auto, L);
+      const byEntry = new Map(log.map((e, i) => [e, records[i]]));
+      extra.push(['auto_samples.csv', enc.encode(csv([
+        ['id', 'run', 'sample', 'time', 'tester', 'mode', 'expected', 'predicted', 'predicted_pct', 'correct',
+         'raw_top1', 'raw_top1_pct', 'raw_correct', 'gap_ms', 'boot', 'seq', 'board_t_ms', 'infer_ms', 'model_png'],
+        ...auto.map(e => {
+          const rec = byEntry.get(e), f = e.frames[0];
+          return [rec.id, e.run, e.sample, e.time, e.tester, e.mode, e.expected, e.recognized, e.predicted_pct, e.ok ? 1 : 0,
+                  e.raw_top1, e.raw_top1_pct, e.raw_ok ? 1 : 0, e.gap_ms, e.boot, f.seq, f.t_ms, f.infer_ms, rec.images[0].model_png];
+        }),
+      ]))]);
+      extra.push(['auto_confusion.csv', enc.encode(csv([
+        ['expected \\ predicted', ...A.cols, 'samples', 'correct', 'accuracy_pct'],
+        ...A.rows.map(r => [r.l, ...A.cols.map(c => (A.conf[r.l] || {})[c] || 0), r.n, r.ok, (r.ok * 100 / r.n).toFixed(1)]),
+      ]))]);
+    }
+    const settings = {prep_s: PREP_S, samples_per_sign: perSign, gap_ms: gapMs,
+                      manual: ofMethod('manual').length, auto: auto.length, auto_runs: new Set(auto.map(e => e.run)).size};
     const blob = zip([
       ['report.html', enc.encode(htmlReport(summaryTester, when, boots, records))],
       ['summary_report.txt', enc.encode('\ufeff' + report(summaryTester, when, boots))],
       ['events.jsonl', enc.encode(events.join('\n') + '\n')],
-      ['session.json', enc.encode(JSON.stringify({tester: summaryTester, exported: when, ratings: log.length, modes: MODES, ...info, boots}, null, 1))],
+      ['session.json', enc.encode(JSON.stringify({tester: summaryTester, exported: when, ratings: log.length, modes: MODES, test: settings, ...info, boots}, null, 1))],
+      ...extra,
       ...pics,
     ], now);
     const url = URL.createObjectURL(blob);
@@ -615,6 +983,12 @@
   $('eu').onclick = undo;
   $('ez').onclick = exportZip;
   if ($('en')) $('en').onclick = nextLabel;
+  $('ex').onchange = updateProgress;
+  if (el('emM')) el('emM').onclick = () => setMethod('manual');
+  if (el('emA')) el('emA').onclick = () => setMethod('auto');
+  if (el('eN')) el('eN').onchange = readInputs;
+  if (el('eDly')) el('eDly').onchange = readInputs;
+  if (el('eGo')) el('eGo').onclick = startAuto;
   $('edl').onclick = e => {
     if (!e.isTrusted || $('edl').hidden) return;
     saved = true;
@@ -632,6 +1006,8 @@
     else if (k === 's' && !$('es').disabled) { e.preventDefault(); rate(false); }
     else if (k === 'n' && $('en') && !$('en').disabled) { e.preventDefault(); nextLabel(); }
     else if (k === 'z' && !$('eu').disabled) { e.preventDefault(); undo(); }
+    else if (k === 'a' && method === 'auto' && el('eGo') && !el('eGo').disabled) { e.preventDefault(); startAuto(); }
+    else if (k === 'escape' && run) { e.preventDefault(); run.stop = true; }
   });
   try {
     $('ew').value = localStorage.getItem(TESTER_KEY) || DEFAULT_TESTER;
@@ -642,5 +1018,7 @@
     } catch (e) { /* the inline value still works */ }
   };
   addEventListener('beforeunload', e => { if (!saved) { e.preventDefault(); e.returnValue = ''; } });
+  loadSettings();
+  setMethod(method);
   load();
 })();

@@ -22,17 +22,30 @@
 
 #include <atomic>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include "esp_app_desc.h"
+#include "esp_chip_info.h"
 #include "esp_check.h"
+#include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "sdkconfig.h"
+#if CONFIG_SPIRAM
+#include "esp_psram.h"
+#endif
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "app_camera_esp.h"
+#include "img_rotate.h"
 #include "app_io.h"
 #include "app_selftest.h"
 #include "app_text.h"
@@ -133,6 +146,82 @@ unsigned s_accepted = 0;
 bool s_num_voice_en = false;  // number mode only: digits spoken in English (web VIE / ENG buttons)
 int64_t s_last_status = 0;
 uint32_t s_invoke_failures = 0;
+
+// Soak-test counters. A status window (STATUS_PERIOD_US) gives the inference rate, latency and the
+// longest pause between two results for the log; a ~2 s window gives the rates shown on the web page.
+struct Perf {
+  int64_t win_t0 = 0;        // start of the status window, 0 before the first inference
+  uint32_t n = 0;            // inferences in the status window
+  int64_t infer_sum = 0, infer_max = 0, gap_max = 0;
+  int64_t last_end = 0;      // end of the previous inference
+  unsigned stream_mark = 0;  // web video frames sent when the status window began
+  int64_t rate_t0 = 0;       // ~2 s rate window
+  uint32_t rate_n = 0;
+  unsigned rate_stream = 0;
+  float infer_fps = 0, stream_fps = 0;
+};
+Perf s_perf;
+
+float per_viewer_fps(unsigned frames, int64_t us, int viewers) {
+  return (us > 0 && viewers > 0) ? frames * 1e6f / (float)us / (float)viewers : 0.0f;
+}
+
+void note_inference(int64_t t1, int64_t t2) {
+  Perf &p = s_perf;
+  const int64_t infer = t2 - t1;
+  if (p.win_t0 == 0) {
+    io_perf_t io;
+    app_io_get_perf(&io);
+    p.win_t0 = p.rate_t0 = t2;
+    p.stream_mark = p.rate_stream = io.stream_frames;
+  }
+  p.n++;
+  p.infer_sum += infer;
+  if (infer > p.infer_max) p.infer_max = infer;
+  if (p.last_end != 0 && t2 - p.last_end > p.gap_max) p.gap_max = t2 - p.last_end;
+  p.last_end = t2;
+  p.rate_n++;
+  const int64_t dt = t2 - p.rate_t0;
+  if (dt >= 2000000) {
+    io_perf_t io;
+    app_io_get_perf(&io);
+    p.infer_fps = p.rate_n * 1e6f / (float)dt;
+    p.stream_fps = per_viewer_fps(io.stream_frames - p.rate_stream, dt, io.viewers);
+    p.rate_t0 = t2;
+    p.rate_n = 0;
+    p.rate_stream = io.stream_frames;
+  }
+}
+
+int64_t s_ready_us = 0;            // when the system became ready, 0 before
+bool s_sysinfo_running_done = false;  // the summary printed once SYSINFO_AFTER_READY_US after ready
+constexpr int64_t SYSINFO_AFTER_READY_US = 30 * 1000 * 1000;
+
+// Appends the soak-test figures of the status window to the status line, then starts a new window
+void log_status(int64_t now) {
+  Perf &p = s_perf;
+  io_perf_t io;
+  app_io_get_perf(&io);
+  const int64_t win = p.win_t0 ? now - p.win_t0 : 0;
+  const float infer_fps = win > 0 ? p.n * 1e6f / (float)win : 0.0f;
+  const float infer_ms = p.n ? p.infer_sum / 1000.0f / (float)p.n : 0.0f;
+  ESP_LOGI(TAG, "status: accepted_signs=%u audio_underruns=%u heap_internal=%u dma_largest=%u heap_psram=%u"
+                " | up=%lld cam_fps=%.1f infer_fps=%.1f lcd_fps=%.1f web_fps=%.1f viewers=%d infer_ms=%.1f"
+                " infer_max_ms=%d gap_max_ms=%d cam_fail=%u cam_reinit=%u heap_internal_min=%u",
+           s_accepted, (unsigned)audio_player_underruns(),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (long long)(now / 1000000),
+           (double)image_provider_fps(), (double)infer_fps, (double)io.lcd_fps,
+           (double)per_viewer_fps(io.stream_frames - p.stream_mark, win, io.viewers), io.viewers,
+           (double)infer_ms, (int)((p.infer_max + 500) / 1000), (int)((p.gap_max + 500) / 1000),
+           (unsigned)image_provider_fail_total(), (unsigned)image_provider_reinit_total(),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  p.win_t0 = now;
+  p.n = 0;
+  p.infer_sum = p.infer_max = p.gap_max = 0;
+  p.stream_mark = io.stream_frames;
+}
 
 // True for the first occurrence and then every 50th, to keep repeating errors from flooding the log
 bool should_log(uint32_t occurrence) { return occurrence == 1 || occurrence % 50 == 0; }
@@ -251,7 +340,7 @@ void publish(uint64_t seq, uint64_t gen, const char *last = "", int pct = 0) {
   text_current_word(word, sizeof(word));
   const io_view_t v = {state_tag(s_state), text_committed(), word, text_mode_name(text_get_mode()),
                        (int)text_get_mode(), voice_en() ? "en" : "vi", last, pct, s_accepted,
-                       image_provider_fps(), seq, gen};
+                       image_provider_fps(), s_perf.infer_fps, s_perf.stream_fps, seq, gen};
   app_io_publish(&v);
 }
 
@@ -299,6 +388,12 @@ void do_camera_command(io_cmd_t c) {
       s_skip_frames = 2;
       app_core_notify_input_changed();
     }
+  } else if (c == IO_CMD_ROTATE_LEFT || c == IO_CMD_ROTATE_RIGHT) {
+    // Applied by capture_frame() from the next frame on: nothing to skip
+    const int step = (c == IO_CMD_ROTATE_RIGHT) ? 90 : 270;
+    if (app_camera_set_rotation((app_camera_get_rotation() + step) % 360) == ESP_OK) {
+      app_core_notify_input_changed();
+    }
   }
 }
 
@@ -337,6 +432,8 @@ void do_command(io_cmd_t c) {
     case IO_CMD_VFLIP_OFF:
     case IO_CMD_HMIRROR_ON:
     case IO_CMD_HMIRROR_OFF:
+    case IO_CMD_ROTATE_LEFT:
+    case IO_CMD_ROTATE_RIGHT:
       do_camera_command(c);
       break;
 
@@ -377,9 +474,15 @@ void quantize_input(const uint8_t *img) {
   for (size_t i = 0; i < MODEL_INPUT_BYTES; i++) s_input->data.int8[i] = s_qlut[img[i]];
 }
 
-// Takes the next camera frame: gray always (preview, rating log), RGB too for color models
+// Takes the next camera frame: gray always (preview, rating log), RGB too for color models.
+// The rotation of the web page is applied here: the center square turns onto itself.
 esp_err_t capture_frame() {
-  return image_provider_get_frame(MODEL_IMG, MODEL_IMG, s_gray, MODEL_CHANNELS == 3 ? s_rgb : nullptr);
+  const esp_err_t err = image_provider_get_frame(MODEL_IMG, MODEL_IMG, s_gray, MODEL_CHANNELS == 3 ? s_rgb : nullptr);
+  if (err != ESP_OK) return err;
+  const int deg = app_camera_get_rotation();
+  img_rotate_square(s_gray, MODEL_IMG, 1, deg);
+  if (MODEL_CHANNELS == 3) img_rotate_square(s_rgb, MODEL_IMG, 3, deg);
+  return ESP_OK;
 }
 
 // Dequantize the int8 outputs to probabilities (0..1)
@@ -626,9 +729,152 @@ void become_ready() {
   ESP_LOGI(TAG, "BOOT button switches mode (1 beep NUM, 2 TELEX, 3 VI, 4 EN), mode=%s",
            mode_tag(text_get_mode()));
   publish(0, s_input_gen);
+  s_ready_us = esp_timer_get_time();
+  app_core_print_sysinfo("at ready");
 }
 
 }  // namespace
+
+namespace {
+
+// Text appended into a fixed buffer, truncated when full
+struct TextBuf {
+  char *buf;
+  size_t cap;
+  size_t len;
+  void add(const char *fmt, ...) __attribute__((format(printf, 2, 3))) {
+    if (len + 1 >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(buf + len, cap - len, fmt, ap);
+    va_end(ap);
+    if (k > 0) len = (len + (size_t)k < cap) ? len + (size_t)k : cap - 1;
+  }
+  void took(size_t k) { len = (len + k < cap) ? len + k : cap - 1; }
+};
+
+const char *reset_reason_str(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_EXT: return "external pin";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INTERRUPT WATCHDOG";
+    case ESP_RST_TASK_WDT: return "TASK WATCHDOG";
+    case ESP_RST_WDT: return "WATCHDOG";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_USB: return "USB";
+    default: return "other";
+  }
+}
+
+void mem_row(TextBuf &o, const char *name, uint32_t caps) {
+  multi_heap_info_t i;
+  heap_caps_get_info(&i, caps);
+  o.add("%-10s%12u%12u%12u%12u\n", name, (unsigned)i.total_free_bytes, (unsigned)i.minimum_free_bytes,
+        (unsigned)i.largest_free_block, (unsigned)(i.total_free_bytes + i.total_allocated_bytes));
+}
+
+// "--- title -----" over the width of the summary
+void section(TextBuf &o, const char *title) {
+  static const char DASHES[] = "------------------------------------------------------------------------------------";
+  const int rest = (int)sizeof(DASHES) - 1 - 5 - (int)strlen(title);
+  o.add("--- %s %.*s\n", title, rest > 0 ? rest : 0, DASHES);
+}
+
+}  // namespace
+
+extern "C" void app_core_print_sysinfo(const char *when) {
+  // Built in one buffer and written at once, so log lines of other tasks cannot split the table
+  constexpr size_t CAP = 4096;
+  char *mem = (char *)heap_caps_malloc_prefer(CAP, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+  if (mem == nullptr) {
+    ESP_LOGW(TAG, "sysinfo: no memory for the summary");
+    return;
+  }
+  TextBuf o{mem, CAP, 0};
+  static const char LINE[] = "====================================================================================";
+  const int64_t now = esp_timer_get_time();
+  const unsigned up = (unsigned)(now / 1000000);
+
+  o.add("\n%s\n SYSTEM INFO  -  %s, up %uh %02um %02us\n%s\n", LINE, when ? when : "console", up / 3600,
+        up / 60 % 60, up % 60, LINE);
+  const esp_app_desc_t *app = esp_app_get_description();
+  o.add("Firmware  %s %s, built %s %s, ESP-IDF %s\n", app->project_name, app->version, app->date, app->time,
+        app->idf_ver);
+  esp_chip_info_t chip;
+  esp_chip_info(&chip);
+  uint32_t flash = 0;
+  (void)esp_flash_get_size(NULL, &flash);
+  size_t psram = 0;
+#if CONFIG_SPIRAM
+  psram = esp_psram_get_size();
+#endif
+  o.add("Chip      %s rev v%d.%d, %d cores @ %d MHz, flash %u MB, PSRAM %u MB\n", CONFIG_IDF_TARGET,
+        chip.revision / 100, chip.revision % 100, chip.cores, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        (unsigned)(flash >> 20), (unsigned)(psram >> 20));
+  const esp_partition_t *part = esp_ota_get_running_partition();
+  o.add("Boot      reset: %s, boot id %08x, app partition %s @0x%x (%u KB), %u tasks\n",
+        reset_reason_str(esp_reset_reason()), (unsigned)eval_log_boot_id(), part ? part->label : "?",
+        part ? (unsigned)part->address : 0u, part ? (unsigned)(part->size / 1024) : 0u,
+        (unsigned)uxTaskGetNumberOfTasks());
+
+  section(o, "Memory (bytes)");
+  o.add("%-10s%12s%12s%12s%12s\n", "", "free", "min ever", "largest", "total");
+  mem_row(o, "Internal", MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  mem_row(o, "DMA", MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+#if CONFIG_SPIRAM
+  mem_row(o, "PSRAM", MALLOC_CAP_SPIRAM);
+#endif
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_NN_OPTIMIZED && (APP_NN_PREFERRED_SCRATCH_BYTES > 0)
+  const size_t nn_scratch = s_nn_scratch_bytes;
+#else
+  const size_t nn_scratch = 0;
+#endif
+  if (s_interp != nullptr) {
+    o.add("Arena     tensor arena %u / %u KB used (%s), ESP-NN internal scratch %u B\n",
+          (unsigned)((s_interp->arena_used_bytes() + 512) / 1024), (unsigned)(TENSOR_ARENA_BYTES / 1024),
+          esp_ptr_external_ram(s_arena) ? "PSRAM" : "internal", (unsigned)nn_scratch);
+  }
+
+  static uint32_t s_model_crc = 0;  // computed once: the model does not change while running
+  if (s_model_crc == 0) s_model_crc = esp_rom_crc32_le(0, g_model, (uint32_t)g_model_len);
+  section(o, "Model and pipeline");
+  o.add("Model     MobileNetV1 a=%d.%02d int8, %dx%d %s, %d classes, %u KB in flash, crc32 %08x\n",
+        MODEL_ALPHA_X100 / 100, MODEL_ALPHA_X100 % 100, MODEL_IMG, MODEL_IMG, MODEL_CHANNELS == 3 ? "RGB" : "gray",
+        MODEL_NUM_CLASSES, (unsigned)((g_model_len + 512) / 1024), (unsigned)s_model_crc);
+  const Perf &p = s_perf;
+  const float win_s = p.win_t0 ? (now - p.win_t0) / 1e6f : 0.0f;
+  o.add("Runtime   state %s, mode %s, voice %s, %u signs accepted\n", state_tag(s_state),
+        mode_tag(text_get_mode()), voice_en() ? "en" : "vi", s_accepted);
+  if (p.n > 0) {
+    o.add("Inference %.1f ms avg, %d ms max, %u results over the last %.0f s\n",
+          (double)(p.infer_sum / 1000.0f / p.n), (int)((p.infer_max + 500) / 1000), (unsigned)p.n, (double)win_s);
+  } else {
+    o.add("Inference none yet\n");
+  }
+  io_perf_t io;
+  app_io_get_perf(&io);
+  o.add("Rates     camera %.1f | model %.1f | TFT %.1f | web %.1f per viewer   (frames/s, last ~2 s)\n",
+        (double)image_provider_fps(), (double)p.infer_fps, (double)io.lcd_fps, (double)p.stream_fps);
+  char cam[160];
+  app_camera_describe(cam, sizeof cam);
+  o.add("Camera    %s\n          %u failed captures, %u reinit since boot\n", cam,
+        (unsigned)image_provider_fail_total(), (unsigned)image_provider_reinit_total());
+  o.took(app_io_format_info(o.buf + o.len, o.cap - o.len, p.stream_fps));
+
+  char st[48];
+  snprintf(st, sizeof st, "Self-test (%d pass, %d warn, %d fail)", selftest_count(ST_PASS), selftest_count(ST_WARN),
+           selftest_count(ST_FAIL));
+  section(o, st);
+  o.took(selftest_format(o.buf + o.len, o.cap - o.len));
+  o.add("%s\n\n", LINE);
+
+  fputs(o.buf, stdout);
+  fflush(stdout);
+  free(mem);
+}
 
 extern "C" void app_core_notify_input_changed(void) {
   s_input_changed.store(true, std::memory_order_release);
@@ -744,6 +990,11 @@ void app_loop(void) {
   }
   s_invoke_failures = 0;
   const int64_t t2 = esp_timer_get_time();
+  note_inference(t1, t2);
+  if (!s_sysinfo_running_done && s_ready_us != 0 && t2 - s_ready_us >= SYSINFO_AFTER_READY_US) {
+    s_sysinfo_running_done = true;  // a second summary with the run-time frame rates and memory
+    app_core_print_sysinfo("after 30 s of running");
+  }
 
   read_probs();
   const bool log_frame = (APP_LOG_EVERY_FRAME != 0) || ((s_frame_log_count++ % FRAME_LOG_STRIDE) == 0);
@@ -799,11 +1050,7 @@ void app_loop(void) {
   if (t2 - s_last_status > STATUS_PERIOD_US) {  // periodic supervision report
     s_last_status = t2;
     app_io_log_link_status();
-    ESP_LOGI(TAG, "status: accepted_signs=%u audio_underruns=%u heap_internal=%u dma_largest=%u heap_psram=%u",
-             s_accepted, (unsigned)audio_player_underruns(),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    log_status(t2);
   }
   maybe_yield_core1(esp_timer_get_time());
 }

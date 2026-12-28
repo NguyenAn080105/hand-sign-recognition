@@ -3,6 +3,8 @@
  */
 #pragma once
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -18,6 +20,8 @@ void selftest_report(const char *name, st_result_t r, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 void selftest_print(void);
 int selftest_count(st_result_t r);
+// Writes the results, one "PASS  name     detail" line each, into buf; returns the length written.
+size_t selftest_format(char *buf, size_t n);
 
 #ifdef __cplusplus
 }

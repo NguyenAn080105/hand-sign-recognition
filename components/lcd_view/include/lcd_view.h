@@ -8,6 +8,9 @@
  * 1/8 is too big) and sends it in strips through two DMA buffers. A QVGA frame becomes 160x120
  * on the 160x128 landscape screen.
  *
+ * The picture can be turned by quarter turns (get_rotation). A QVGA frame turned by 90 degrees is
+ * 120x160: the top and bottom 16 rows are cut on the landscape screen, the model box stays visible.
+ *
  * Optional overlays: the yellow box of the model input (the center square of the frame, as the
  * web page draws it) and the display frame rate in the top-left corner. "no cam" is shown while
  * no frame arrives (camera not started yet or restarting). Every 10 s the log gives the frame
@@ -37,12 +40,13 @@ typedef struct {
     int task_priority;          /* below the web video and audio: the display may drop frames */
     size_t task_stack;
     lcd_view_jpeg_source_t source;
+    int (*get_rotation)(void);  /* optional: clockwise turn of the picture, 0/90/180/270, read per frame */
 } lcd_view_config_t;
 
 #define LCD_VIEW_DEFAULT_CONFIG(src) {                                         \
     .panel = {                                                                 \
-        .host = SPI2_HOST, .pin_sck = 21, .pin_mosi = 47, .pin_cs = 14,        \
-        .pin_dc = 1, .pin_rst = -1, .pin_bl = -1, .pclk_hz = 26667 * 1000,     \
+        .host = SPI2_HOST, .pin_sck = 14, .pin_mosi = 21, .pin_cs = 47,        \
+        .pin_dc = 48, .pin_rst = -1, .pin_bl = -1, .pclk_hz = 26667 * 1000,    \
         .rotation = 1, .gap_x = 0, .gap_y = 0, .bgr = false, .invert = false,  \
     },                                                                         \
     .max_fps = 0, .show_fps = true, .show_roi = true,                          \

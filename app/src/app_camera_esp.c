@@ -27,11 +27,14 @@ limitations under the License.
 #include "bsp/esp-bsp.h"
 #endif
 
+#include <stdio.h>
+
 static const char *TAG = "camera";
 
 // Current orientation: APP_CAMERA_VFLIP/HMIRROR at boot, changeable from the web page
 static volatile bool s_vflip = APP_CAMERA_VFLIP;
 static volatile bool s_hmirror = APP_CAMERA_HMIRROR;
+static volatile int s_rotation = 0;  // clockwise degrees, applied in software by the consumers
 
 #if ESP_CAMERA_SUPPORTED
 // Serializes init, deinit, and runtime orientation writes (deinit is only called from
@@ -184,6 +187,25 @@ esp_err_t app_camera_set_vflip(bool on) {
 #endif
 }
 
+// One line for the system summary: sensor, frame size, JPEG quality, clock and orientation
+void app_camera_describe(char *buf, size_t n) {
+#if ESP_CAMERA_SUPPORTED
+  const char *name = "not running";
+  cam_lock();
+  sensor_t *s = esp_camera_sensor_get();
+  if (s != NULL) {
+    camera_sensor_info_t *info = esp_camera_sensor_get_info(&s->id);
+    name = info ? info->name : "unknown sensor";
+  }
+  cam_unlock();
+  snprintf(buf, n, "%s %s, JPEG %dx%d q=%d, XCLK %d MHz, vflip %d hmirror %d rotate %d", name,
+           CAMERA_MODULE_NAME, resolution[CAMERA_FRAME_SIZE].width, resolution[CAMERA_FRAME_SIZE].height,
+           CAMERA_JPEG_QUALITY, XCLK_FREQ_HZ / 1000000, (int)s_vflip, (int)s_hmirror, s_rotation);
+#else
+  snprintf(buf, n, "not supported on this target");
+#endif
+}
+
 bool app_camera_get_vflip(void) { return s_vflip; }
 
 esp_err_t app_camera_set_hmirror(bool on) {
@@ -212,3 +234,13 @@ esp_err_t app_camera_set_hmirror(bool on) {
 }
 
 bool app_camera_get_hmirror(void) { return s_hmirror; }
+
+esp_err_t app_camera_set_rotation(int deg) {
+  if (deg != 0 && deg != 90 && deg != 180 && deg != 270) return ESP_ERR_INVALID_ARG;
+  s_rotation = deg;
+  ESP_LOGW(TAG, "rotation set to %d degrees clockwise from the web page%s", deg,
+           deg == 0 ? "" : ": the model input now differs from the default orientation");
+  return ESP_OK;
+}
+
+int app_camera_get_rotation(void) { return s_rotation; }

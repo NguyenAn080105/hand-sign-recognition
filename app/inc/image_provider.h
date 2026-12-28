@@ -54,6 +54,10 @@ bool image_provider_copy_last_gray(uint8_t *dst, size_t len, uint32_t *seq_out);
 // Frames per second delivered by the camera (measured over the last ~2 s).
 float image_provider_fps(void);
 
+// Since boot: failed captures, and camera reinitializations (lost link or orientation/config request)
+uint32_t image_provider_fail_total(void);
+uint32_t image_provider_reinit_total(void);
+
 #ifdef __cplusplus
 }
 #endif

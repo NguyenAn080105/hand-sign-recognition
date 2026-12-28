@@ -17,6 +17,7 @@ limitations under the License.
 #define APP_CAMERA_ESP_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 
 /* esp32-camera is not part of the build on targets/configs without camera */
 #if __has_include("esp_camera.h")
@@ -246,14 +247,13 @@ limitations under the License.
 
 #define XCLK_FREQ_HZ 20000000  // as in the dataset tool (lower clocks give fewer frames per second)
 
-// Orientation at boot: the one the training images have, checked on the board with the web page
-// (vertical flip off, horizontal mirror on). It used to be vflip 1 / hmirror 0, copied from the
-// SignCapture_CE340_Final settings, but on this board that gives the image rotated by 180 degrees
-// compared with the dataset. The model only works in the orientation it was trained with. The web
-// page has "Lật dọc" and "Lật ngang" buttons for experiments (not saved; every boot starts again
-// from APP_CAMERA_VFLIP / APP_CAMERA_HMIRROR).
-#define APP_CAMERA_VFLIP   0
-#define APP_CAMERA_HMIRROR 1
+// Orientation at boot: vertical flip on, horizontal mirror off (as in SignCapture_CE340_Final). This is
+// the image of vflip 0 / hmirror 1 turned by 180 degrees, so it needs the camera module mounted the
+// other way up. The model only works in the orientation it was trained with: the web video must show
+// the scene upright. The web page can change flip, mirror and rotation at run time (not saved; every
+// boot starts again from APP_CAMERA_VFLIP / APP_CAMERA_HMIRROR and rotation 0).
+#define APP_CAMERA_VFLIP   1
+#define APP_CAMERA_HMIRROR 0
 
 #ifdef __cplusplus
 extern "C" {
@@ -272,6 +272,15 @@ esp_err_t app_camera_set_vflip(bool on);
 bool app_camera_get_vflip(void);
 esp_err_t app_camera_set_hmirror(bool on);
 bool app_camera_get_hmirror(void);
+
+// Clockwise rotation of the picture in degrees: 0, 90, 180 or 270; 0 at boot. The sensor cannot turn by
+// 90 degrees, so this is only the setting: the model input (app_core), the display (lcd_view) and the
+// web page each rotate their own copy, after the sensor's flip and mirror. The JPEGs stay unrotated.
+esp_err_t app_camera_set_rotation(int deg);
+int app_camera_get_rotation(void);
+
+// Writes one line describing the sensor and its settings (for the `sysinfo` summary).
+void app_camera_describe(char *buf, size_t n);
 
 #ifdef __cplusplus
 }

@@ -3,7 +3,7 @@
 # Application component of the hand sign recognition firmware.
 #
 
-set(app_priv_reqs console driver esp_driver_gpio esp_timer esp_app_format
+set(app_priv_reqs console driver esp_driver_gpio esp_timer esp_app_format app_update esp_psram spi_flash
     audio_player audio_tracks sd_audio wifi_link web_ui lcd_view espressif__esp-nn)
 
 idf_component_register(
@@ -13,6 +13,7 @@ idf_component_register(
         "src/sign_filter.c"
         "src/gray_reduce.c"
         "src/image_provider.c"
+        "src/img_rotate.c"
         "src/app_text.c"
         "src/app_io.c"
         "src/eval_log.c"

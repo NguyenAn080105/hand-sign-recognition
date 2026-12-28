@@ -215,7 +215,7 @@ static const char PAGE[] =
 "button.sm{min-height:2.1rem;padding:.32rem .68rem;font-size:.875rem}\n"
 "button.text-danger,button.text-err{color:var(--err);font-weight:600}\n"
 "button.text-ok{color:var(--ok);font-weight:600}\n"
-"select,input[type=text],input[type=password]{font:inherit;font-size:.9375rem;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);border-radius:.5rem;padding:.42rem .68rem;min-height:2.35rem}\n"
+"select,input[type=text],input[type=password],input[type=number]{font:inherit;font-size:.9375rem;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);border-radius:.5rem;padding:.42rem .68rem;min-height:2.35rem}\n"
 "select:focus,input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}\n"
 ".muted{font-size:.875rem;color:var(--muted)}.num{font-variant-numeric:tabular-nums}\n"
 ".top{background:var(--surface);border-top:2px solid var(--ce);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:5}\n"
@@ -247,6 +247,7 @@ static const char PAGE[] =
 ".zoom:hover{background:rgba(14,16,20,.95)!important;border-color:rgba(255,255,255,.55)!important}\n"
 ".strip-meta{display:flex;flex-direction:column;gap:.18rem;min-width:0}\n"
 ".strip-meta b{font-size:.9375rem;line-height:1.3}\n"
+".fps{display:flex;flex-wrap:wrap;column-gap:.5rem;line-height:1.35}.fps>span{white-space:nowrap}\n"
 ".strip-right{display:flex;align-items:center;gap:.55rem;margin-left:auto}\n"
 ".work-col{display:flex;flex-direction:column;gap:.85rem;min-width:0}\n"
 ".card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);overflow:hidden}\n"
@@ -300,6 +301,12 @@ static const char PAGE[] =
 "#ew{width:14ch}\n"
 ".rate-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}\n"
 ".rate-row button{min-width:5.2rem;white-space:nowrap}\n"
+".auto-row{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .85rem;margin-bottom:.72rem}\n"
+".auto-row .tabs{margin-top:0;width:14rem}\n"
+".num-in{display:inline-flex;align-items:center;gap:.4rem;font-size:.875rem;color:var(--muted)}\n"
+".num-in input{width:9ch}\n"
+".auto-count{margin-top:.72rem;font-size:2.4rem;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;color:var(--wait)}\n"
+".auto-count.go{color:var(--ok)}\n"
 ".eval-log{margin-top:.72rem;font-size:.9rem;color:var(--muted);white-space:pre-line;line-height:1.55}\n"
 ".shortcut-hint{margin-top:.45rem;font-size:.825rem;color:var(--muted)}\n"
 ".modal{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:1rem;background:rgba(0,0,0,.72)}\n"
@@ -314,6 +321,7 @@ static const char PAGE[] =
 ".cfg-seg.s3{grid-template-columns:repeat(3,1fr)}\n"
 ".cfg-seg button{min-height:2rem;padding:.25rem .4rem;font-size:.85rem;border:0;background:transparent;color:var(--muted);border-radius:.35rem;white-space:nowrap}\n"
 ".cfg-seg button:hover{color:var(--text);background:transparent}\n"
+".cfg-seg .rot{display:grid;place-items:center;color:var(--text)}.cfg-seg .rot:hover{background:var(--surface)}.rot svg{width:20px;height:20px}\n"
 ".cfg-seg button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}\n"
 ".cfg-full{width:100%;min-height:2.2rem}\n"
 ".wifi-top{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem;flex-wrap:wrap}\n"
@@ -360,7 +368,7 @@ static const char PAGE[] =
 "<main class=\"wrap\">\n"
 "<div class=\"cam-col\">\n"
 "<div class=\"viewer\"><img id=\"cam\" data-talt=\"camAlt\" alt=\"Hình từ camera\"><div id=\"box\" style=\"left:12.5%;top:0;width:75%;height:100%\"></div><div id=\"off\">Đang kết nối camera…</div></div>\n"
-"<div class=\"strip\" id=\"camStrip\"><div class=\"strip-left\" id=\"inpBlock\"><div class=\"inpw\"><canvas id=\"inp\" width=\"96\" height=\"96\"></canvas><button class=\"zoom\" id=\"zb\" type=\"button\" data-tt=\"zoom\" title=\"Phóng to ảnh input model\" data-ta=\"zoom\" aria-label=\"Phóng to ảnh input model\">⤢</button></div><div class=\"strip-meta\"><b data-t=\"mIn\">Input model (96×96)</b><span class=\"muted num\"><span id=\"f\">-</span> fps</span></div></div><div class=\"strip-right\"><button class=\"sm\" id=\"cb\" type=\"button\">Tắt camera</button></div></div>\n"
+"<div class=\"strip\" id=\"camStrip\"><div class=\"strip-left\" id=\"inpBlock\"><div class=\"inpw\"><canvas id=\"inp\" width=\"96\" height=\"96\"></canvas><button class=\"zoom\" id=\"zb\" type=\"button\" data-tt=\"zoom\" title=\"Phóng to ảnh input model\" data-ta=\"zoom\" aria-label=\"Phóng to ảnh input model\">⤢</button></div><div class=\"strip-meta\"><b data-t=\"mIn\">Input model (96×96)</b><span class=\"muted num fps\" data-tt=\"fpsTip\" title=\"\"><span><span data-t=\"fCam\">Camera</span> <span id=\"f\">-</span></span> <span><span data-t=\"fAi\">Mô hình</span> <span id=\"fi\">-</span></span> <span>TFT <span id=\"fl\">-</span></span> <span>Web <span id=\"fs\">-</span></span> fps</span></div></div><div class=\"strip-right\"><button class=\"sm\" id=\"cb\" type=\"button\">Tắt camera</button></div></div>\n"
 "</div>\n"
 "<div class=\"work-col\">\n"
 "<div class=\"card\">\n"
@@ -383,9 +391,13 @@ static const char PAGE[] =
 "</div>\n"
 "<div class=\"picker\" id=\"whoPicker\"><span data-t=\"pickPrompt\">Ai đang test:</span><button class=\"pick\" type=\"button\" data-who=\"Nguyên\">Nguyên</button><button class=\"pick\" type=\"button\" data-who=\"An\">An</button><button class=\"pick\" type=\"button\" id=\"btnOtherWho\" data-t=\"otherWho\">Tên khác</button><span class=\"custom-who\" id=\"customWhoBox\" hidden><input id=\"ew\" type=\"text\" value=\"nguyen\" maxlength=\"48\" placeholder=\"Nhập tên…\" aria-label=\"Tên người test\"><button class=\"primary sm\" id=\"btnStartCustom\" type=\"button\" data-t=\"startBtn\">Bắt đầu</button></span></div>\n"
 "<div id=\"rateBody\" hidden>\n"
-"<div class=\"rate-row\"><select id=\"ex\" aria-label=\"Chữ đang thử\"><option value=\"\">-</option></select><button id=\"en\" type=\"button\" data-t=\"next\">Tiếp</button><button id=\"ed\" type=\"button\" class=\"text-ok\" disabled data-t=\"right\">Đúng</button><button id=\"es\" type=\"button\" class=\"text-err\" disabled data-t=\"wrong\">Sai</button><button id=\"eu\" type=\"button\" class=\"ghost\" disabled data-t=\"undo\">Bỏ câu vừa chấm</button></div>\n"
+"<div class=\"auto-row\"><div class=\"tabs two\" role=\"group\" data-ta=\"testMethod\" aria-label=\"Cách chấm\"><button id=\"emM\" class=\"on\" type=\"button\" data-t=\"manualMode\">Thủ công</button><button id=\"emA\" type=\"button\" data-t=\"autoMode\">Tự động</button></div>"
+"<label class=\"num-in\"><span data-t=\"perSign\">Số mẫu / ký hiệu</span><input id=\"eN\" type=\"number\" min=\"1\" max=\"200\" step=\"1\" value=\"28\" inputmode=\"numeric\"></label>"
+"<label class=\"num-in\" id=\"eDlyBox\" hidden><span data-t=\"gapMs\">Cách nhau (ms)</span><input id=\"eDly\" type=\"number\" min=\"200\" max=\"5000\" step=\"100\" value=\"500\" inputmode=\"numeric\"></label></div>\n"
+"<div class=\"rate-row\"><select id=\"ex\" aria-label=\"Chữ đang thử\"><option value=\"\">-</option></select><button id=\"en\" type=\"button\" data-t=\"next\">Tiếp</button><button id=\"eGo\" type=\"button\" class=\"primary\" hidden disabled data-t=\"autoStart\">Bắt đầu</button><button id=\"ed\" type=\"button\" class=\"text-ok\" disabled data-t=\"right\">Đúng</button><button id=\"es\" type=\"button\" class=\"text-err\" disabled data-t=\"wrong\">Sai</button><button id=\"eu\" type=\"button\" class=\"ghost\" disabled data-t=\"undo\">Bỏ câu vừa chấm</button></div>\n"
+"<div class=\"auto-count\" id=\"eCd\" hidden></div>\n"
 "<div class=\"eval-log\" id=\"em\">Chọn chữ muốn thử rồi bấm Đúng hoặc Sai. File ZIP tải về có sẵn trang tổng hợp lỗi.</div>\n"
-"<div class=\"shortcut-hint\" data-t=\"shortcuts\">Phím nhanh trên máy tính: D Đúng, S Sai, N Tiếp, Z Bỏ câu vừa chấm</div>\n"
+"<div class=\"shortcut-hint\" data-t=\"shortcuts\">Phím nhanh trên máy tính: D Đúng, S Sai, N Tiếp, Z Bỏ câu vừa chấm (tự động: bỏ cả lượt), A Bắt đầu tự động, Esc Dừng</div>\n"
 "</div></section></div>\n"
 "<div class=\"modal\" id=\"mdl\" hidden><div class=\"mbox\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"mt\">\n"
 "<div class=\"mhead\"><div><h3 id=\"mt\" data-t=\"mTitle\">Input model (96×96)</h3><div class=\"muted\" data-t=\"mDesc\">Ảnh xám thật từ mạch</div></div><button class=\"ghost mclose\" id=\"mx\" type=\"button\" data-ta=\"close\" aria-label=\"Đóng\">×</button></div>\n"
@@ -417,9 +429,10 @@ static const char PAGE[] =
 "<div id=\"paneCam\" hidden>\n"
 "<div class=\"cfg-row\"><span class=\"muted\" data-t=\"vflip\">Lật dọc</span><div class=\"cfg-seg\"><button id=\"vfOff\" type=\"button\" data-t=\"offU\">Tắt</button><button id=\"vfOn\" type=\"button\" data-t=\"onU\">Bật</button></div></div>\n"
 "<div class=\"cfg-row\"><span class=\"muted\" data-t=\"hflip\">Lật ngang</span><div class=\"cfg-seg\"><button id=\"hmOff\" type=\"button\" data-t=\"offU\">Tắt</button><button id=\"hmOn\" type=\"button\" data-t=\"onU\">Bật</button></div></div>\n"
+"<div class=\"cfg-row\"><span class=\"muted\"><span data-t=\"rotate\">Xoay</span> (<span class=\"num\" id=\"rotV\">0°</span>)</span><div class=\"cfg-seg\"><button class=\"rot\" id=\"rotL\" type=\"button\" data-tt=\"rotLeft\" title=\"Xoay trái 90°\" data-ta=\"rotLeft\" aria-label=\"Xoay trái 90°\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 16a8 8 0 0 0-16 0\"/><path d=\"M1 12.5l3 3.5 3.5-3\"/></svg></button><button class=\"rot\" id=\"rotR\" type=\"button\" data-tt=\"rotRight\" title=\"Xoay phải 90°\" data-ta=\"rotRight\" aria-label=\"Xoay phải 90°\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 16a8 8 0 0 1 16 0\"/><path d=\"M23 12.5l-3 3.5-3.5-3\"/></svg></button></div></div>\n"
 "<div class=\"cfg-row\"><span class=\"muted\" data-t=\"mIn\">Input model (96×96)</span><div class=\"cfg-seg\"><button id=\"stOff\" type=\"button\" data-t=\"hide\">Ẩn</button><button id=\"stOn\" type=\"button\" data-t=\"show\">Hiện</button></div></div>\n"
 "<div class=\"cfg-row\"><span class=\"muted\" data-t=\"mDesc\">Ảnh xám thật từ mạch</span><button class=\"sm cfg-full\" id=\"btnOpenSnap\" type=\"button\" data-t=\"realSnap\">Phóng to ảnh từ mạch</button></div>\n"
-"<div class=\"warn\" id=\"vw\" hidden data-t=\"flipWarn\">Đang lật khác mặc định, dễ nhận sai.</div>\n"
+"<div class=\"warn\" id=\"vw\" hidden data-t=\"flipWarn\">Hướng ảnh khác mặc định, dễ nhận sai.</div>\n"
 "</div></div></div>\n"
 "<script>\n"
 "const $=i=>document.getElementById(i),RT=document.documentElement,FS=['md','lg','xl'];\n"
@@ -433,13 +446,14 @@ static const char PAGE[] =
 " sigStrong:'Sóng mạnh',sigMid:'Sóng vừa',sigWeak:'Sóng yếu',noNet:'Chưa tìm thấy mạng Wi-Fi 2.4 GHz nào.',\n"
 " st_ready:'Đang chạy',st_boot:'Đang khởi động',st_camera:'Đang chờ camera',st_fault:'Lỗi model',conn:'Đang kết nối',lost:'Mất kết nối',\n"
 " camAlt:'Hình từ camera',camWait:'Đang kết nối camera…',camIsOff:'Camera đang tắt',camOff:'Tắt camera',camOn:'Bật camera',\n"
-" mIn:'Input model (96×96)',zoom:'Phóng to ảnh input model',mTitle:'Input model (96×96)',mDesc:'Ảnh xám thật từ mạch',realSnap:'Phóng to ảnh từ mạch',\n"
-" vflip:'Lật dọc',hflip:'Lật ngang',onU:'Bật',offU:'Tắt',refresh:'làm mới',noSnap:'Chưa có ảnh từ mạch',flipWarn:'Đang lật khác mặc định, dễ nhận sai.',\n"
+" mIn:'Input model (96×96)',fCam:'Camera',fAi:'Mô hình',fpsTip:'Camera: khung camera đưa vào mỗi giây · Mô hình: số lần nhận dạng mỗi giây · TFT: khung vẽ xong lên màn mỗi giây · Web: khung video gửi cho mỗi trình duyệt mỗi giây',zoom:'Phóng to ảnh input model',mTitle:'Input model (96×96)',mDesc:'Ảnh xám thật từ mạch',realSnap:'Phóng to ảnh từ mạch',\n"
+" vflip:'Lật dọc',hflip:'Lật ngang',onU:'Bật',offU:'Tắt',refresh:'làm mới',noSnap:'Chưa có ảnh từ mạch',flipWarn:'Hướng ảnh khác mặc định, dễ nhận sai.',rotate:'Xoay',rotLeft:'Xoay trái 90°',rotRight:'Xoay phải 90°',\n"
 " mode:'Kiểu gõ',voice:'Đọc âm',m0:'Số',m1:'Telex',m2:'Tiếng Việt',m3:'Tiếng Anh',readNum:'Đọc số bằng',vi:'Tiếng Việt',en:'Tiếng Anh',\n"
 " text:'Nội dung',chars:'ký tự',ph:'Chưa có chữ',seeing:'Đang nhận',space:'Cách',del:'Xoá',ok:'Xác nhận',clear:'Xoá hết',\n"
 " testTitle:'Test nhận diện',testerLbl:'Người test:',change:'Đổi',okLbl:'Đúng',badLbl:'Sai',saveZip:'Tải file ZIP',close:'Đóng',\n"
 " pickPrompt:'Ai đang test:',otherWho:'Tên khác',startBtn:'Bắt đầu',next:'Tiếp',right:'Đúng',wrong:'Sai',undo:'Bỏ câu vừa chấm',\n"
-" shortcuts:'Phím nhanh trên máy tính: D Đúng, S Sai, N Tiếp, Z Bỏ câu vừa chấm',\n"
+" shortcuts:'Phím nhanh trên máy tính: D Đúng, S Sai, N Tiếp, Z Bỏ câu vừa chấm (tự động: bỏ cả lượt), A Bắt đầu tự động, Esc Dừng',\n"
+" testMethod:'Cách chấm',manualMode:'Thủ công',autoMode:'Tự động',perSign:'Số mẫu / ký hiệu',gapMs:'Cách nhau (ms)',autoStart:'Bắt đầu',autoStop:'Dừng',\n"
 " cfgTitle:'Cài đặt',appearance:'Hiển thị',themeLbl:'Nền',light:'Sáng',dark:'Tối',fontLbl:'Cỡ chữ',fsMd:'Vừa',fsLg:'Lớn',fsXl:'Rất lớn',langLbl:'Ngôn ngữ',camSec:'Camera',\n"
 " autoFixLbl:'Sửa từ khi xác nhận',webTtsLbl:'Đọc từ khi xác nhận',sayAll:'Đọc nội dung',fixedPre:'Đã sửa ',undoFix:'Hoàn tác'},\n"
 "en:{title:'Hand sign recognition',dept:'CE Faculty · CE340',settings:'Settings',\n"
@@ -450,13 +464,14 @@ static const char PAGE[] =
 " sigStrong:'Strong',sigMid:'Medium',sigWeak:'Weak',noNet:'No 2.4 GHz Wi-Fi networks found.',\n"
 " st_ready:'Running',st_boot:'Starting',st_camera:'Waiting for camera',st_fault:'Model error',conn:'Connecting',lost:'Disconnected',\n"
 " camAlt:'Camera feed',camWait:'Connecting to camera…',camIsOff:'Camera is off',camOff:'Turn off',camOn:'Turn on',\n"
-" mIn:'Model input (96×96)',zoom:'Enlarge model input',mTitle:'Model input (96×96)',mDesc:'Real grayscale frame from board',realSnap:'Enlarge board view',\n"
-" vflip:'Flip',hflip:'Mirror',onU:'On',offU:'Off',refresh:'refresh',noSnap:'No image from board yet',flipWarn:'Orientation differs from default; accuracy may drop.',\n"
+" mIn:'Model input (96×96)',fCam:'Camera',fAi:'Model',fpsTip:'Camera: frames delivered per second · Model: recognitions per second · TFT: frames drawn on the display per second · Web: video frames sent to each browser per second',zoom:'Enlarge model input',mTitle:'Model input (96×96)',mDesc:'Real grayscale frame from board',realSnap:'Enlarge board view',\n"
+" vflip:'Flip',hflip:'Mirror',onU:'On',offU:'Off',refresh:'refresh',noSnap:'No image from board yet',flipWarn:'Orientation differs from default; accuracy may drop.',rotate:'Rotate',rotLeft:'Rotate left 90°',rotRight:'Rotate right 90°',\n"
 " mode:'Input mode',voice:'Speech',m0:'Numbers',m1:'Telex',m2:'Vietnamese',m3:'English',readNum:'Read numbers in',vi:'Vietnamese',en:'English',\n"
 " text:'Text',chars:'chars',ph:'No text yet',seeing:'Seeing',space:'Space',del:'Delete',ok:'Confirm',clear:'Clear all',\n"
 " testTitle:'Recognition test',testerLbl:'Tester:',change:'Switch',okLbl:'Pass',badLbl:'Fail',saveZip:'Download ZIP',close:'Close',\n"
 " pickPrompt:'Who is testing:',otherWho:'Other',startBtn:'Start',next:'Next',right:'Pass',wrong:'Fail',undo:'Undo last',\n"
-" shortcuts:'Keyboard: D Pass, S Fail, N Next, Z Undo last',\n"
+" shortcuts:'Keyboard: D Pass, S Fail, N Next, Z Undo last (auto: whole run), A Start auto, Esc Stop',\n"
+" testMethod:'Scoring',manualMode:'Manual',autoMode:'Auto',perSign:'Samples / sign',gapMs:'Interval (ms)',autoStart:'Start',autoStop:'Stop',\n"
 " cfgTitle:'Settings',appearance:'Display',themeLbl:'Theme',light:'Light',dark:'Dark',fontLbl:'Text size',fsMd:'Medium',fsLg:'Large',fsXl:'Extra large',langLbl:'Language',camSec:'Camera',\n"
 " autoFixLbl:'Auto-fix on confirm',webTtsLbl:'Speak on confirm',sayAll:'Read text aloud',fixedPre:'Fixed ',undoFix:'Undo'}};\n"
 "let UL='vi';try{if(localStorage.getItem('hsr-ui')=='en')UL='en'}catch(e){}\n"
@@ -513,6 +528,7 @@ static const char PAGE[] =
 " const b=document.querySelector('.actions [data-c=\"'+k+'\"]');if(b){b.classList.add('hit');setTimeout(()=>b.classList.remove('hit'),120)}});\n"
 "$('vfOn').onclick=()=>c('vflip_on');$('vfOff').onclick=()=>c('vflip_off');\n"
 "$('hmOn').onclick=()=>c('hmirror_on');$('hmOff').onclick=()=>c('hmirror_off');\n"
+"$('rotL').onclick=()=>c('rot_left');$('rotR').onclick=()=>c('rot_right');\n"
 "function setTestOpen(v){$('testWrap').hidden=!v;syncTestBtn()}\n"
 "function selectTester(name){const clean=(name||'').trim();if(!clean)return;\n"
 " $('ew').value=clean;if($('ew').oninput)$('ew').oninput();\n"
@@ -674,14 +690,16 @@ static const char PAGE[] =
 " set('t',dispText);if(webTts)speakText(orig,isEnSpeech(S))};\n"
 "$('btnSay').onclick=()=>{if(ttsBusy){stopSpeak();return}const full=(dispText+(S&&S.word?S.word:'')).trim();if(full)speakText(full,isEnSpeech(S))};\n"
 "globalThis._hsr={fixWord,toTelex,renderTelex,viValid};\n"
+"let ROT=0;\n"
+"function setRot(d){ROT=d;set('rotV',d+'°');$('cam').style.transform=d?'rotate('+d+'deg)'+(d%180?' scale(.75)':''):''}\n"
 "let S=null,lost=false,evalState=()=>{};\n"
 "function draw(){\n"
 " if(lost||!S){set('s',L(lost?'lost':'conn'));$('st').className='state-txt '+(lost?'err':'')}\n"
 " else{set('s',ST[S.st]?L('st_'+S.st):(S.st||'-'));$('st').className='state-txt '+(ST[S.st]||'')}\n"
 " if(!S)return;const s=S;\n"
 " const toSpeak=syncCommitted(s);syncDefer();\n"
-" set('f',s.fps);on_('vfOn',!!s.vf);on_('vfOff',!s.vf);on_('hmOn',!!s.hm);on_('hmOff',!s.hm);\n"
-" $('vw').hidden=s.vf==s.vf0&&s.hm==s.hm0;\n"
+" set('f',(+s.fps).toFixed(1));if(s.ifps!==undefined){set('fi',(+s.ifps).toFixed(1));set('fl',s.lfps?(+s.lfps).toFixed(1):'-');set('fs',s.vw>0?(+s.sfps).toFixed(1):'-')}on_('vfOn',!!s.vf);on_('vfOff',!s.vf);on_('hmOn',!!s.hm);on_('hmOff',!s.hm);\n"
+" setRot(s.rot||0);$('vw').hidden=s.vf==s.vf0&&s.hm==s.hm0&&!s.rot;\n"
 " for(let i=0;i<4;i++)on_('mo'+i,s.mi==i);\n"
 " set('gv',L(s.lang=='en'?'en':'vi'));$('lg').hidden=s.mi!=0;\n"
 " on_('lv',s.lang=='vi');on_('le',s.lang=='en');\n"
@@ -803,8 +821,9 @@ static const char PAGE[] =
 "setInterval(snap,250);\n"
 "setInterval(()=>{const w=im.naturalWidth,h=im.naturalHeight;$('off').hidden=!!(on&&w);if(!on||!w)return;\n"
 " const q=Math.min(w,h),b=$('box').style;\n"
-" b.left=(w-q)/2/w*100+'%';b.width=q/w*100+'%';b.top=(h-q)/2/h*100+'%';b.height=q/h*100+'%';\n"
-" if(stripOn){try{cx.drawImage(im,(w-q)/2,(h-q)/2,q,q,0,0,96,96)}catch(e){}}},150);\n"
+" let bw=q/w,bh=q/h;if(ROT%180){bw=q/h*.5625;bh=q/w}\n"
+" b.left=(1-bw)*50+'%';b.width=bw*100+'%';b.top=(1-bh)*50+'%';b.height=bh*100+'%';\n"
+" if(stripOn){cx.save();cx.translate(48,48);cx.rotate(ROT*Math.PI/180);try{cx.drawImage(im,(w-q)/2,(h-q)/2,q,q,-48,-48,96,96)}catch(e){}cx.restore()}},150);\n"
 "if(QP.get('test')=='1')setTestOpen(true);\n"
 "applyLang();u();go();\n"
 "</script><script src=\"/eval.js\"></script></body></html>";
@@ -879,6 +898,7 @@ static bool on_web_cmd(const char *cmd, void *ctx) {
       {"m_num", IO_CMD_MODE_NUM}, {"m_telex", IO_CMD_MODE_VI_TELEX}, {"m_vi", IO_CMD_MODE_VI},
       {"m_en", IO_CMD_MODE_EN}, {"vflip_on", IO_CMD_VFLIP_ON}, {"vflip_off", IO_CMD_VFLIP_OFF},
       {"hmirror_on", IO_CMD_HMIRROR_ON}, {"hmirror_off", IO_CMD_HMIRROR_OFF},
+      {"rot_left", IO_CMD_ROTATE_LEFT}, {"rot_right", IO_CMD_ROTATE_RIGHT},
   };
   for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
     if (strcmp(cmd, MAP[i].name) == 0) {
@@ -1041,11 +1061,13 @@ static esp_err_t wifi_scan_handler(httpd_req_t *req) {
 }
 
 void app_io_publish(const io_view_t *v) {
-  static char t[820], w[210], buf[1400];  // only the application task publishes
+  static char t[820], w[210], buf[1536];  // only the application task publishes
   char m[40], l[32], s[24], g[8], ws[72], wip[24];
   if (!web_ui_running()) return;
   wifi_link_sta_info_t sta;
   wifi_link_get_sta(&sta);
+  io_perf_t perf;
+  app_io_get_perf(&perf);
   web_ui_json_str(s, sizeof(s), v->status);
   web_ui_json_str(t, sizeof(t), v->text);
   web_ui_json_str(w, sizeof(w), v->word);
@@ -1056,11 +1078,12 @@ void app_io_publish(const io_view_t *v) {
   web_ui_json_str(wip, sizeof(wip), sta.ip);
   int len = snprintf(buf, sizeof(buf),
                      "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"mi\":%d,\"lang\":%s,\"last\":%s,\"pct\":%d,"
-                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"cam\":%d,"
+                     "\"n\":%u,\"fps\":%.1f,\"ifps\":%.1f,\"lfps\":%.1f,\"sfps\":%.1f,\"vw\":%d,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"rot\":%d,\"cam\":%d,"
                      "\"sq\":%" PRIu64 ",\"gen\":%" PRIu64 ",\"boot\":\"%08x\",\"wi\":\"%s\",\"ws\":%s,\"wip\":%s}",
                      s, t, w, m, v->mode_id, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
+                     (double)v->infer_fps, (double)perf.lcd_fps, (double)v->stream_fps, perf.viewers,
                      (int)app_camera_get_vflip(), APP_CAMERA_VFLIP, (int)app_camera_get_hmirror(), APP_CAMERA_HMIRROR,
-                     s_web_cam, v->seq, v->gen, (unsigned)eval_log_boot_id(),
+                     app_camera_get_rotation(), s_web_cam, v->seq, v->gen, (unsigned)eval_log_boot_id(),
                      wifi_link_sta_state_str(sta.state), ws, wip);
   if (len < 0 || (size_t)len >= sizeof(buf)) {
     ESP_LOGW(TAG, "web state truncated (len=%d)", len);
@@ -1072,6 +1095,43 @@ void app_io_publish(const io_view_t *v) {
     vTaskDelay(1);
     err = web_ui_set_state(buf);
   }
+}
+
+void app_io_get_perf(io_perf_t *p) {
+#if APP_LCD_ENABLE
+  p->lcd_fps = lcd_view_running() ? lcd_view_fps() : 0.0f;
+#else
+  p->lcd_fps = 0.0f;
+#endif
+  p->stream_frames = web_ui_stream_frames();
+  p->viewers = web_ui_stream_viewers();
+}
+
+size_t app_io_format_info(char *buf, size_t n, float web_fps) {
+  io_perf_t perf;
+  app_io_get_perf(&perf);
+  wifi_link_sta_info_t sta;
+  wifi_link_get_sta(&sta);
+  char sta_text[96];
+  if (sta.ssid[0] == '\0') snprintf(sta_text, sizeof sta_text, "not configured");
+  else snprintf(sta_text, sizeof sta_text, "'%s' %s%s%s", sta.ssid, wifi_link_sta_state_str(sta.state),
+                sta.ip[0] ? " http://" : "", sta.ip);
+#if APP_LCD_ENABLE
+  int k = snprintf(buf, n, "Display   ST7735 %s, SPI %.1f MHz, %s, %.1f fps drawn\n",
+                   APP_LCD_ROTATION % 2 ? "160x128" : "128x160", APP_LCD_PCLK_HZ / 1e6,
+                   lcd_view_running() ? "running" : "NOT RUNNING", (double)perf.lcd_fps);
+#else
+  int k = snprintf(buf, n, "Display   disabled (APP_LCD_ENABLE 0)\n");
+#endif
+  if (k < 0 || (size_t)k >= n) return n ? n - 1 : 0;
+  size_t off = (size_t)k;
+  k = snprintf(buf + off, n - off,
+               "Network   AP '%s' http://%s, %d client(s) | STA %s\n"
+               "Web       %s, video :%d/stream %d viewer(s), %.1f fps each\n",
+               wifi_link_ssid(), wifi_link_ip(), wifi_link_clients(), sta_text,
+               web_ui_running() ? "page up" : "PAGE DOWN", APP_VIDEO_PORT, perf.viewers, (double)web_fps);
+  if (k < 0 || (size_t)k >= n - off) return n ? n - 1 : 0;
+  return off + (size_t)k;
 }
 
 /* ================= Display ================= */
@@ -1087,6 +1147,7 @@ static void lcd_init(void) {
   lc.panel.pin_bl = APP_LCD_LED;
   lc.panel.pclk_hz = APP_LCD_PCLK_HZ;
   lc.panel.rotation = APP_LCD_ROTATION;
+  lc.get_rotation = app_camera_get_rotation;
   lc.show_fps = APP_LCD_SHOW_FPS;
   lc.show_roi = APP_LCD_SHOW_ROI;
   lc.max_fps = APP_LCD_MAX_FPS;
@@ -1135,7 +1196,7 @@ esp_err_t app_io_init(void) {
 
   if (err == ESP_OK) {
     web_ui_config_t uc = WEB_UI_DEFAULT_CONFIG(PAGE);
-    uc.state_max = 1400;
+    uc.state_max = 1440;
     uc.on_cmd = on_web_cmd;
     err = web_ui_start(&uc);
     if (err == ESP_OK) {

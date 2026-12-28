@@ -7,8 +7,10 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +28,7 @@ extern "C" {
 #define APP_I2S_BCLK    42              // MAX98357A BCLK
 #define APP_I2S_WS      2               // MAX98357A LRC
 #define APP_I2S_DOUT    41              // MAX98357A DIN
-#define APP_VOLUME_PCT  50              // clip volume in percent (the clips are normalized loud)
+#define APP_VOLUME_PCT  CONFIG_APP_VOLUME_PCT  // clip volume in percent: menuconfig, "Application Configuration"
 #define APP_BUTTON_GPIO 0               // BOOT button (active low)
 #define APP_SD_CLK      39              // on-board microSD slot, 1-bit mode
 #define APP_SD_CMD      38
@@ -37,10 +39,10 @@ extern "C" {
 #define APP_LCD_SHOW_FPS  1             // 1: display frame rate in the top-left corner, 0: picture only
 #define APP_LCD_SHOW_ROI  1             // 1: yellow box of the model input (as on the web page), 0: none
 #define APP_LCD_MAX_FPS   0             // display refresh cap, 0 = every camera frame (decoding uses core 0)
-#define APP_LCD_SCK       21            // module SCK
-#define APP_LCD_SDA       47            // module SDA (MOSI)
-#define APP_LCD_CS        14            // module CS
-#define APP_LCD_A0        1             // module A0 (D/C)
+#define APP_LCD_SCK       14            // module SCK
+#define APP_LCD_SDA       21            // module SDA (MOSI)
+#define APP_LCD_CS        47            // module CS
+#define APP_LCD_A0        48            // module A0 (D/C)
 #define APP_LCD_RST       -1            // module RESET, -1 = tied to 3.3V
 #define APP_LCD_LED       -1            // module LED, -1 = tied to 3.3V
 #define APP_LCD_PCLK_HZ   (26667 * 1000)  // SPI clock
@@ -62,6 +64,8 @@ typedef enum {
   IO_CMD_VFLIP_OFF,
   IO_CMD_HMIRROR_ON,
   IO_CMD_HMIRROR_OFF,
+  IO_CMD_ROTATE_LEFT,   // turn the picture by another 90 degrees counterclockwise
+  IO_CMD_ROTATE_RIGHT,  // ... clockwise
 } io_cmd_t;
 
 typedef enum {
@@ -105,10 +109,23 @@ typedef struct {
   int last_pct;
   unsigned accepted;
   float cam_fps;        // frames per second delivered by the camera
+  float infer_fps;      // inferences per second (results of the model), last ~2 s
+  float stream_fps;     // MJPEG frames per second sent to each web viewer, last ~2 s (0: no viewer)
   uint64_t seq;         // sequence of this inference, 0 if unavailable
   uint64_t gen;         // input generation of this state
 } io_view_t;
 void app_io_publish(const io_view_t *v);
+
+// Display and web video counters for the supervision log
+typedef struct {
+  float lcd_fps;           // frames per second drawn on the TFT (0: no display or no frame)
+  unsigned stream_frames;  // MJPEG frames sent to all web viewers since boot
+  int viewers;             // web video viewers now
+} io_perf_t;
+void app_io_get_perf(io_perf_t *p);
+
+// Writes the Display / Network / Web lines of the `sysinfo` summary; returns the length written.
+size_t app_io_format_info(char *buf, size_t n, float web_fps);
 
 #ifdef __cplusplus
 }

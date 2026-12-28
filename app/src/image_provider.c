@@ -63,6 +63,8 @@ static bool s_running = false;
 static atomic_bool s_reinit_req = false;
 
 static uint32_t s_fail_count = 0;
+static _Atomic uint32_t s_fail_total = 0;    // failed captures since boot (soak-test counter)
+static _Atomic uint32_t s_reinit_total = 0;  // camera reinitializations since boot
 static volatile float s_fps = 0;
 
 static StaticSemaphore_t s_snap_mtx_buf;
@@ -99,11 +101,13 @@ static bool slot_reserve(jpeg_slot_t *s, size_t n) {
 // Counts a failed capture, logs it (first and every 10th) and restarts the camera after a run of them
 static void note_capture_failure(const char *reason) {
   s_fail_count++;
+  atomic_fetch_add_explicit(&s_fail_total, 1u, memory_order_relaxed);
   if (s_fail_count == 1 || s_fail_count % 10 == 0) {
     ESP_LOGE(TAG, "frame capture failed: %s (consecutive failures=%u)", reason, (unsigned)s_fail_count);
   }
   if (s_fail_count % CAPTURE_FAILS_BEFORE_REINIT == 0) {
     ESP_LOGW(TAG, "camera link seems lost after %u failures, reinitializing", (unsigned)s_fail_count);
+    atomic_fetch_add_explicit(&s_reinit_total, 1u, memory_order_relaxed);
     (void)app_camera_deinit();
     (void)app_camera_init();  // logs success or the reason of the failure
   }
@@ -115,6 +119,7 @@ static void capture_task(void *arg) {
   for (;;) {
     if (atomic_exchange_explicit(&s_reinit_req, false, memory_order_acq_rel)) {
       ESP_LOGW(TAG, "reinitializing camera by request");
+      atomic_fetch_add_explicit(&s_reinit_total, 1u, memory_order_relaxed);
       (void)app_camera_deinit();
       (void)app_camera_init();
       s_fail_count = 0;
@@ -204,6 +209,8 @@ void image_provider_deinit(void) {
 }
 
 float image_provider_fps(void) { return s_fps; }
+uint32_t image_provider_fail_total(void) { return atomic_load_explicit(&s_fail_total, memory_order_relaxed); }
+uint32_t image_provider_reinit_total(void) { return atomic_load_explicit(&s_reinit_total, memory_order_relaxed); }
 
 void image_provider_publish_gray(const uint8_t *gray, int w, int h) {
   static uint32_t published_frames = 0;

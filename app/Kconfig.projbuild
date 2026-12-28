@@ -22,6 +22,14 @@ choice BSP_SUPPORT
         bool "None"
 endchoice
 
+config APP_VOLUME_PCT
+    int "Speaker volume (percent)"
+    range 1 100
+    default 50
+    help
+        Volume of the spoken clips. 100 plays them at their recorded level.
+        The beeps have a fixed level and do not follow this setting.
+
 menu "Camera Configuration"
 depends on !TFLITE_USE_BSP
 choice CAMERA_MODULE
