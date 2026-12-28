@@ -247,6 +247,7 @@ static const char PAGE[] =
 ".zoom:hover{background:rgba(14,16,20,.95)!important;border-color:rgba(255,255,255,.55)!important}\n"
 ".strip-meta{display:flex;flex-direction:column;gap:.18rem;min-width:0}\n"
 ".strip-meta b{font-size:.9375rem;line-height:1.3}\n"
+".fps{display:flex;flex-wrap:wrap;column-gap:.5rem;line-height:1.35}.fps>span{white-space:nowrap}\n"
 ".strip-right{display:flex;align-items:center;gap:.55rem;margin-left:auto}\n"
 ".work-col{display:flex;flex-direction:column;gap:.85rem;min-width:0}\n"
 ".card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);overflow:hidden}\n"
@@ -367,7 +368,7 @@ static const char PAGE[] =
 "<main class=\"wrap\">\n"
 "<div class=\"cam-col\">\n"
 "<div class=\"viewer\"><img id=\"cam\" data-talt=\"camAlt\" alt=\"Hình từ camera\"><div id=\"box\" style=\"left:12.5%;top:0;width:75%;height:100%\"></div><div id=\"off\">Đang kết nối camera…</div></div>\n"
-"<div class=\"strip\" id=\"camStrip\"><div class=\"strip-left\" id=\"inpBlock\"><div class=\"inpw\"><canvas id=\"inp\" width=\"96\" height=\"96\"></canvas><button class=\"zoom\" id=\"zb\" type=\"button\" data-tt=\"zoom\" title=\"Phóng to ảnh input model\" data-ta=\"zoom\" aria-label=\"Phóng to ảnh input model\">⤢</button></div><div class=\"strip-meta\"><b data-t=\"mIn\">Input model (96×96)</b><span class=\"muted num\"><span id=\"f\">-</span> fps</span></div></div><div class=\"strip-right\"><button class=\"sm\" id=\"cb\" type=\"button\">Tắt camera</button></div></div>\n"
+"<div class=\"strip\" id=\"camStrip\"><div class=\"strip-left\" id=\"inpBlock\"><div class=\"inpw\"><canvas id=\"inp\" width=\"96\" height=\"96\"></canvas><button class=\"zoom\" id=\"zb\" type=\"button\" data-tt=\"zoom\" title=\"Phóng to ảnh input model\" data-ta=\"zoom\" aria-label=\"Phóng to ảnh input model\">⤢</button></div><div class=\"strip-meta\"><b data-t=\"mIn\">Input model (96×96)</b><span class=\"muted num fps\" data-tt=\"fpsTip\" title=\"\"><span><span data-t=\"fCam\">Camera</span> <span id=\"f\">-</span></span> <span><span data-t=\"fAi\">Mô hình</span> <span id=\"fi\">-</span></span> <span>TFT <span id=\"fl\">-</span></span> <span>Web <span id=\"fs\">-</span></span> fps</span></div></div><div class=\"strip-right\"><button class=\"sm\" id=\"cb\" type=\"button\">Tắt camera</button></div></div>\n"
 "</div>\n"
 "<div class=\"work-col\">\n"
 "<div class=\"card\">\n"
@@ -445,7 +446,7 @@ static const char PAGE[] =
 " sigStrong:'Sóng mạnh',sigMid:'Sóng vừa',sigWeak:'Sóng yếu',noNet:'Chưa tìm thấy mạng Wi-Fi 2.4 GHz nào.',\n"
 " st_ready:'Đang chạy',st_boot:'Đang khởi động',st_camera:'Đang chờ camera',st_fault:'Lỗi model',conn:'Đang kết nối',lost:'Mất kết nối',\n"
 " camAlt:'Hình từ camera',camWait:'Đang kết nối camera…',camIsOff:'Camera đang tắt',camOff:'Tắt camera',camOn:'Bật camera',\n"
-" mIn:'Input model (96×96)',zoom:'Phóng to ảnh input model',mTitle:'Input model (96×96)',mDesc:'Ảnh xám thật từ mạch',realSnap:'Phóng to ảnh từ mạch',\n"
+" mIn:'Input model (96×96)',fCam:'Camera',fAi:'Mô hình',fpsTip:'Camera: khung camera đưa vào mỗi giây · Mô hình: số lần nhận dạng mỗi giây · TFT: khung vẽ xong lên màn mỗi giây · Web: khung video gửi cho mỗi trình duyệt mỗi giây',zoom:'Phóng to ảnh input model',mTitle:'Input model (96×96)',mDesc:'Ảnh xám thật từ mạch',realSnap:'Phóng to ảnh từ mạch',\n"
 " vflip:'Lật dọc',hflip:'Lật ngang',onU:'Bật',offU:'Tắt',refresh:'làm mới',noSnap:'Chưa có ảnh từ mạch',flipWarn:'Hướng ảnh khác mặc định, dễ nhận sai.',rotate:'Xoay',rotLeft:'Xoay trái 90°',rotRight:'Xoay phải 90°',\n"
 " mode:'Kiểu gõ',voice:'Đọc âm',m0:'Số',m1:'Telex',m2:'Tiếng Việt',m3:'Tiếng Anh',readNum:'Đọc số bằng',vi:'Tiếng Việt',en:'Tiếng Anh',\n"
 " text:'Nội dung',chars:'ký tự',ph:'Chưa có chữ',seeing:'Đang nhận',space:'Cách',del:'Xoá',ok:'Xác nhận',clear:'Xoá hết',\n"
@@ -463,7 +464,7 @@ static const char PAGE[] =
 " sigStrong:'Strong',sigMid:'Medium',sigWeak:'Weak',noNet:'No 2.4 GHz Wi-Fi networks found.',\n"
 " st_ready:'Running',st_boot:'Starting',st_camera:'Waiting for camera',st_fault:'Model error',conn:'Connecting',lost:'Disconnected',\n"
 " camAlt:'Camera feed',camWait:'Connecting to camera…',camIsOff:'Camera is off',camOff:'Turn off',camOn:'Turn on',\n"
-" mIn:'Model input (96×96)',zoom:'Enlarge model input',mTitle:'Model input (96×96)',mDesc:'Real grayscale frame from board',realSnap:'Enlarge board view',\n"
+" mIn:'Model input (96×96)',fCam:'Camera',fAi:'Model',fpsTip:'Camera: frames delivered per second · Model: recognitions per second · TFT: frames drawn on the display per second · Web: video frames sent to each browser per second',zoom:'Enlarge model input',mTitle:'Model input (96×96)',mDesc:'Real grayscale frame from board',realSnap:'Enlarge board view',\n"
 " vflip:'Flip',hflip:'Mirror',onU:'On',offU:'Off',refresh:'refresh',noSnap:'No image from board yet',flipWarn:'Orientation differs from default; accuracy may drop.',rotate:'Rotate',rotLeft:'Rotate left 90°',rotRight:'Rotate right 90°',\n"
 " mode:'Input mode',voice:'Speech',m0:'Numbers',m1:'Telex',m2:'Vietnamese',m3:'English',readNum:'Read numbers in',vi:'Vietnamese',en:'English',\n"
 " text:'Text',chars:'chars',ph:'No text yet',seeing:'Seeing',space:'Space',del:'Delete',ok:'Confirm',clear:'Clear all',\n"
@@ -697,7 +698,7 @@ static const char PAGE[] =
 " else{set('s',ST[S.st]?L('st_'+S.st):(S.st||'-'));$('st').className='state-txt '+(ST[S.st]||'')}\n"
 " if(!S)return;const s=S;\n"
 " const toSpeak=syncCommitted(s);syncDefer();\n"
-" set('f',s.fps);on_('vfOn',!!s.vf);on_('vfOff',!s.vf);on_('hmOn',!!s.hm);on_('hmOff',!s.hm);\n"
+" set('f',(+s.fps).toFixed(1));if(s.ifps!==undefined){set('fi',(+s.ifps).toFixed(1));set('fl',s.lfps?(+s.lfps).toFixed(1):'-');set('fs',s.vw>0?(+s.sfps).toFixed(1):'-')}on_('vfOn',!!s.vf);on_('vfOff',!s.vf);on_('hmOn',!!s.hm);on_('hmOff',!s.hm);\n"
 " setRot(s.rot||0);$('vw').hidden=s.vf==s.vf0&&s.hm==s.hm0&&!s.rot;\n"
 " for(let i=0;i<4;i++)on_('mo'+i,s.mi==i);\n"
 " set('gv',L(s.lang=='en'?'en':'vi'));$('lg').hidden=s.mi!=0;\n"
@@ -1060,11 +1061,13 @@ static esp_err_t wifi_scan_handler(httpd_req_t *req) {
 }
 
 void app_io_publish(const io_view_t *v) {
-  static char t[820], w[210], buf[1440];  // only the application task publishes
+  static char t[820], w[210], buf[1536];  // only the application task publishes
   char m[40], l[32], s[24], g[8], ws[72], wip[24];
   if (!web_ui_running()) return;
   wifi_link_sta_info_t sta;
   wifi_link_get_sta(&sta);
+  io_perf_t perf;
+  app_io_get_perf(&perf);
   web_ui_json_str(s, sizeof(s), v->status);
   web_ui_json_str(t, sizeof(t), v->text);
   web_ui_json_str(w, sizeof(w), v->word);
@@ -1075,9 +1078,10 @@ void app_io_publish(const io_view_t *v) {
   web_ui_json_str(wip, sizeof(wip), sta.ip);
   int len = snprintf(buf, sizeof(buf),
                      "{\"st\":%s,\"text\":%s,\"word\":%s,\"mode\":%s,\"mi\":%d,\"lang\":%s,\"last\":%s,\"pct\":%d,"
-                     "\"n\":%u,\"fps\":%.1f,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"rot\":%d,\"cam\":%d,"
+                     "\"n\":%u,\"fps\":%.1f,\"ifps\":%.1f,\"lfps\":%.1f,\"sfps\":%.1f,\"vw\":%d,\"vf\":%d,\"vf0\":%d,\"hm\":%d,\"hm0\":%d,\"rot\":%d,\"cam\":%d,"
                      "\"sq\":%" PRIu64 ",\"gen\":%" PRIu64 ",\"boot\":\"%08x\",\"wi\":\"%s\",\"ws\":%s,\"wip\":%s}",
                      s, t, w, m, v->mode_id, g, l, v->last_pct, v->accepted, (double)v->cam_fps,
+                     (double)v->infer_fps, (double)perf.lcd_fps, (double)v->stream_fps, perf.viewers,
                      (int)app_camera_get_vflip(), APP_CAMERA_VFLIP, (int)app_camera_get_hmirror(), APP_CAMERA_HMIRROR,
                      app_camera_get_rotation(), s_web_cam, v->seq, v->gen, (unsigned)eval_log_boot_id(),
                      wifi_link_sta_state_str(sta.state), ws, wip);
@@ -1091,6 +1095,43 @@ void app_io_publish(const io_view_t *v) {
     vTaskDelay(1);
     err = web_ui_set_state(buf);
   }
+}
+
+void app_io_get_perf(io_perf_t *p) {
+#if APP_LCD_ENABLE
+  p->lcd_fps = lcd_view_running() ? lcd_view_fps() : 0.0f;
+#else
+  p->lcd_fps = 0.0f;
+#endif
+  p->stream_frames = web_ui_stream_frames();
+  p->viewers = web_ui_stream_viewers();
+}
+
+size_t app_io_format_info(char *buf, size_t n, float web_fps) {
+  io_perf_t perf;
+  app_io_get_perf(&perf);
+  wifi_link_sta_info_t sta;
+  wifi_link_get_sta(&sta);
+  char sta_text[96];
+  if (sta.ssid[0] == '\0') snprintf(sta_text, sizeof sta_text, "not configured");
+  else snprintf(sta_text, sizeof sta_text, "'%s' %s%s%s", sta.ssid, wifi_link_sta_state_str(sta.state),
+                sta.ip[0] ? " http://" : "", sta.ip);
+#if APP_LCD_ENABLE
+  int k = snprintf(buf, n, "Display   ST7735 %s, SPI %.1f MHz, %s, %.1f fps drawn\n",
+                   APP_LCD_ROTATION % 2 ? "160x128" : "128x160", APP_LCD_PCLK_HZ / 1e6,
+                   lcd_view_running() ? "running" : "NOT RUNNING", (double)perf.lcd_fps);
+#else
+  int k = snprintf(buf, n, "Display   disabled (APP_LCD_ENABLE 0)\n");
+#endif
+  if (k < 0 || (size_t)k >= n) return n ? n - 1 : 0;
+  size_t off = (size_t)k;
+  k = snprintf(buf + off, n - off,
+               "Network   AP '%s' http://%s, %d client(s) | STA %s\n"
+               "Web       %s, video :%d/stream %d viewer(s), %.1f fps each\n",
+               wifi_link_ssid(), wifi_link_ip(), wifi_link_clients(), sta_text,
+               web_ui_running() ? "page up" : "PAGE DOWN", APP_VIDEO_PORT, perf.viewers, (double)web_fps);
+  if (k < 0 || (size_t)k >= n - off) return n ? n - 1 : 0;
+  return off + (size_t)k;
 }
 
 /* ================= Display ================= */

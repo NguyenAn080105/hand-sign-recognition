@@ -17,6 +17,7 @@ limitations under the License.
 #define APP_CAMERA_ESP_H_
 
 #include <stdbool.h>
+#include <stddef.h>
 
 /* esp32-camera is not part of the build on targets/configs without camera */
 #if __has_include("esp_camera.h")
@@ -277,6 +278,9 @@ bool app_camera_get_hmirror(void);
 // web page each rotate their own copy, after the sensor's flip and mirror. The JPEGs stay unrotated.
 esp_err_t app_camera_set_rotation(int deg);
 int app_camera_get_rotation(void);
+
+// Writes one line describing the sensor and its settings (for the `sysinfo` summary).
+void app_camera_describe(char *buf, size_t n);
 
 #ifdef __cplusplus
 }

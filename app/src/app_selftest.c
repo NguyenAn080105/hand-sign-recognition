@@ -1,6 +1,7 @@
 #include "app_selftest.h"
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
@@ -49,4 +50,14 @@ void selftest_print(void) {
   printf("---------------------------------------------------------\n");
   printf("%d pass, %d warn, %d fail\n", selftest_count(ST_PASS), selftest_count(ST_WARN), selftest_count(ST_FAIL));
   printf("=========================================================\n\n");
+}
+
+size_t selftest_format(char *buf, size_t n) {
+  size_t off = 0;
+  for (int i = 0; i < s_n && off < n; i++) {
+    int k = snprintf(buf + off, n - off, "%-4s  %-8s %s\n", RESULT_STR[s_res[i].r], s_res[i].name, s_res[i].detail);
+    if (k < 0) break;
+    off += (size_t)k;
+  }
+  return off < n ? off : (n ? n - 1 : 0);
 }

@@ -194,6 +194,7 @@ static const char *STREAM_PART = "\r\n--" PART_BOUNDARY "\r\nContent-Type: image
 static httpd_handle_t s_stream_srv;
 static web_ui_stream_config_t s_scfg;
 static atomic_int s_viewers;
+static atomic_uint s_stream_frames;   /* frames sent to all viewers since boot */
 
 static void stream_worker(void *arg)
 {
@@ -214,6 +215,7 @@ static void stream_worker(void *arg)
         int n = snprintf(hdr, sizeof hdr, STREAM_PART, (unsigned)len);
         err = httpd_resp_send_chunk(req, hdr, n);
         if (err == ESP_OK) err = httpd_resp_send_chunk(req, (const char *)buf, len);
+        if (err == ESP_OK) atomic_fetch_add(&s_stream_frames, 1u);
         frames++;
     }
     const float secs = (esp_timer_get_time() - t0) / 1e6f;
@@ -272,6 +274,8 @@ esp_err_t web_ui_stream_start(const web_ui_stream_config_t *cfg)
              (unsigned)s_scfg.max_viewers);
     return ESP_OK;
 }
+
+unsigned web_ui_stream_frames(void) { return atomic_load(&s_stream_frames); }
 
 int web_ui_stream_viewers(void) { return atomic_load(&s_viewers); }
 

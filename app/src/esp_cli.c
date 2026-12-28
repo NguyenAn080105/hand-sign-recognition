@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 
 #include "esp_cli.h"
+#include "app_core.h"
 #include "app_selftest.h"
 #include "wifi_link.h"
 
@@ -101,6 +102,14 @@ static int selftest_cli_handler(int argc, char *argv[])
     return 0;
 }
 
+static int sysinfo_cli_handler(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+    app_core_print_sysinfo(NULL);
+    return 0;
+}
+
 static int wifi_info_cli_handler(int argc, char *argv[])
 {
     (void)argc;
@@ -147,6 +156,11 @@ static int wifi_clear_cli_handler(int argc, char *argv[])
 }
 
 static const esp_console_cmd_t diag_cmds[] = {
+    {
+        .command = "sysinfo",
+        .help = "Print the one-screen system summary: chip, memory, model, frame rates, camera, network, self-test",
+        .func = sysinfo_cli_handler,
+    },
     {
         .command = "selftest",
         .help = "Print the startup self-test results",
@@ -226,6 +240,6 @@ esp_err_t esp_cli_start(void)
 #endif
     ESP_RETURN_ON_ERROR(esp_console_start_repl(repl), TAG, "failed to start console REPL");
     cli_started = true;
-    ESP_LOGI(TAG, "console started: commands help, selftest, mem-dump, task-dump, cpu-dump, wifi-info, wifi-set, wifi-clear");
+    ESP_LOGI(TAG, "console started: commands help, sysinfo, selftest, mem-dump, task-dump, cpu-dump, wifi-info, wifi-set, wifi-clear");
     return ESP_OK;
 }

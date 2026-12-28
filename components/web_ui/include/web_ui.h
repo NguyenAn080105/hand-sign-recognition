@@ -75,6 +75,8 @@ typedef struct {
 
 esp_err_t web_ui_stream_start(const web_ui_stream_config_t *cfg);
 int       web_ui_stream_viewers(void);
+/* Video frames sent to all viewers since boot (frames per second per viewer = delta / time / viewers). */
+unsigned  web_ui_stream_frames(void);
 
 /* Writes s as a quoted JSON string ("..." with " and \ escaped, control characters dropped). */
 void      web_ui_json_str(char *out, size_t n, const char *s);

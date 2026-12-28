@@ -406,10 +406,27 @@ command, clients joining or leaving the WiFi, and a supervision report every 15 
 clients and free heap). Camera capture failures are logged and retried automatically; after 30
 consecutive capture failures the camera is reinitialized.
 
+For soak tests the 15 s `status:` line also carries, after a `|`: uptime (`up`), the frame rates of
+each stage over the window (`cam_fps` frames from the camera, `infer_fps` model results,
+`lcd_fps` frames drawn on the TFT, `web_fps` MJPEG frames sent to each browser and `viewers`), the
+mean and longest inference time, the longest pause between two results (`gap_max_ms`), camera
+failures and reinitializations since boot, and the lowest free internal heap since boot. The web
+page shows the same four rates separately (Camera / Model / TFT / Web). `.\dev.ps1 flash -Monitor`
+saves the serial log in `logs\`; `.\dev.ps1 log` (or `python tools/check_serial_log.py <log> --csv
+--plot`) checks it for crashes, reboots, falling frame rates and heap leaks, and writes
+`<log>_soak.csv` and `<log>_soak.png` (frame rates and heap over time).
+
 ## Serial console
 
-The firmware also starts an ESP-IDF console with the diagnostic and Wi-Fi commands `selftest`,
-`mem-dump`, `task-dump`, `cpu-dump`, `wifi-info`, `wifi-set`, and `wifi-clear`.
+The firmware also starts an ESP-IDF console with the diagnostic and Wi-Fi commands `sysinfo`,
+`selftest`, `mem-dump`, `task-dump`, `cpu-dump`, `wifi-info`, `wifi-set`, and `wifi-clear`.
+
+`sysinfo` prints a one-screen (about 32 lines) system summary: firmware and chip, reset reason,
+free / lowest / largest / total memory for internal RAM, DMA and PSRAM, tensor arena use, the model
+(architecture, input, classes, CRC32), the current state and mode, inference time, the frame rates of
+the camera, model, TFT and web video, camera settings and failures, display, WiFi and web, and the
+self-test results. The firmware prints it by itself when the system becomes ready (memory after
+initialization) and once more after 30 s of running (memory and frame rates under load).
 
 ## Model
 

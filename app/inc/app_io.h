@@ -7,6 +7,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "sdkconfig.h"
@@ -108,10 +109,23 @@ typedef struct {
   int last_pct;
   unsigned accepted;
   float cam_fps;        // frames per second delivered by the camera
+  float infer_fps;      // inferences per second (results of the model), last ~2 s
+  float stream_fps;     // MJPEG frames per second sent to each web viewer, last ~2 s (0: no viewer)
   uint64_t seq;         // sequence of this inference, 0 if unavailable
   uint64_t gen;         // input generation of this state
 } io_view_t;
 void app_io_publish(const io_view_t *v);
+
+// Display and web video counters for the supervision log
+typedef struct {
+  float lcd_fps;           // frames per second drawn on the TFT (0: no display or no frame)
+  unsigned stream_frames;  // MJPEG frames sent to all web viewers since boot
+  int viewers;             // web video viewers now
+} io_perf_t;
+void app_io_get_perf(io_perf_t *p);
+
+// Writes the Display / Network / Web lines of the `sysinfo` summary; returns the length written.
+size_t app_io_format_info(char *buf, size_t n, float web_fps);
 
 #ifdef __cplusplus
 }
